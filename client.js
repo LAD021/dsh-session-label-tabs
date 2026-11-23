@@ -80,14 +80,13 @@ window.__ModuleLoader__.load({
 .yxsl-railitem.is-on{background:color-mix(in srgb,var(--tag,currentColor) 20%,transparent);box-shadow:inset 2px 0 0 var(--tag,currentColor)}
 .yxsl-railicon{font-size:13px;line-height:1;width:16px;text-align:center;overflow:hidden}
 .yxsl-raildot{width:10px;height:10px;border-radius:50%;background:var(--tag,currentColor);box-shadow:inset 0 0 0 1px #0002}
-.yxsl-tagpreview{position:fixed;display:flex;flex-direction:column;gap:1px;width:250px;max-height:min(58vh,420px);padding:6px;overflow-y:auto;background:var(--dsw-specific-menu,#fff);border-radius:8px;box-shadow:0 0 0 .5px var(--dsw-alias-border-l1,#8884),8px 6px 24px #0003;z-index:2147483000}
-.yxsl-tagpreviewhead{display:flex;align-items:center;gap:6px;padding:2px 6px 6px;font-size:12px;font-weight:600;color:var(--dsw-alias-label-primary,inherit)}
-.yxsl-tagpreviewcount{margin-left:auto;font-weight:400;font-size:11px;opacity:.5;font-variant-numeric:tabular-nums}
-.yxsl-tagpreviewrow{display:flex;align-items:center;gap:6px;height:24px;padding:0 6px;border:0;border-radius:6px;background:transparent;color:inherit;font:inherit;font-size:12px;white-space:nowrap;text-align:left;width:100%;flex:none;cursor:pointer;box-sizing:border-box;overflow:hidden}
-.yxsl-tagpreviewrow:hover{background:color-mix(in srgb,currentColor 8%,transparent)}
-.yxsl-tagpreviewtitle{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis}
-.yxsl-tagpreviewtime{font-size:11px;opacity:.45;flex:none}
-.yxsl-tagpreviewempty{padding:8px 6px;font-size:12px;opacity:.5}
+.yxsl-railflyout{position:absolute;left:calc(100% - 1px);top:4px;max-height:calc(100% - 8px);width:184px;display:none;flex-direction:column;gap:1px;padding:6px;overflow-y:auto;background:var(--dsw-specific-menu,#fff);border-radius:8px;box-shadow:0 0 0 .5px var(--dsw-alias-border-l1,#8884),8px 6px 24px #0003;z-index:40}
+.yxsl-rail:hover .yxsl-railflyout{display:flex}
+.yxsl-railflyitem{display:flex;align-items:center;gap:8px;height:26px;padding:0 8px;border:0;border-radius:6px;background:transparent;color:inherit;font:inherit;font-size:12px;white-space:nowrap;text-align:left;width:100%;flex:none;cursor:pointer;box-sizing:border-box}
+.yxsl-railflyitem:hover{background:color-mix(in srgb,currentColor 8%,transparent)}
+.yxsl-railflyitem.is-on{background:color-mix(in srgb,var(--tag,currentColor) 16%,transparent)}
+.yxsl-railflyname{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis}
+.yxsl-railcount{font-size:11px;opacity:.5;font-variant-numeric:tabular-nums}
 .yxsl-shellbody{flex:1 1 auto;min-width:0;min-height:0;height:100%;display:flex;flex-direction:column;overflow:hidden}
 `;
     return {
@@ -99,6 +98,8 @@ window.__ModuleLoader__.load({
         const data = source(EMPTY), sessions = source({ ready: false, items: [], archived: [] });
         const ui = source({ loading: true, error: '', pending: false, modal: null, menuHost: null, adapter: false, expanded: [] });
         const filter = source({ ids: [], mode: 'any', untagged: false });
+        // 悬停时临时套用的筛选：只影响渲染，不写 sessionStorage、不算用户的选择。
+        const hover = source(null);
         const updateUI = patch => {
           const previous = ui.getSnapshot();
           if (Object.keys(patch).some(key => previous[key] !== patch[key])) ui.set({ ...previous, ...patch });
@@ -375,65 +376,50 @@ window.__ModuleLoader__.load({
                 const Original = entry.component;
                 // 左侧页签条：标签再多也只是一列，竖着滚，不占横向空间。
                 // 收起时只有彩色圆点（46px），鼠标移上去展开成 172px 显示名字。
-                // 贴边的一列图标；鼠标悬停只弹出"预览"浮层，不挤动会话列表，
-                // 点图标或点浮层里的名字都能选中。
-                function TagRail(props) {
-                  const state = useSource(data), f = useSource(filter), catalog = useSource(sessions);
-                  const [preview, setPreview] = React.useState(null);
+                // 贴左边缘的一列图标 + 悬停弹出的名字浮层：
+                // 鼠标划到哪个名字，会话列表就临时切到那个标签；点一下才定下来。
+                function TagRail() {
+                  const state = useSource(data), f = useSource(filter);
                   const allOn = !f.untagged && f.ids.length === 0;
                   const oneOn = id => !f.untagged && f.ids.length === 1 && f.ids[0] === id;
-                  const all = () => setFilter({ ids: [], mode: 'any', untagged: false });
+                  const previewOf = key => key === '__all'
+                    ? { ids: [], mode: 'any', untagged: false }
+                    : key === '__untagged'
+                      ? { ids: [], mode: 'any', untagged: true }
+                      : { ids: [key], mode: 'any', untagged: false };
+                  const counts = React.useMemo(() => {
+                    const map = new Map();
+                    for (const ids of Object.values(state.assignments || {})) for (const id of ids) map.set(id, (map.get(id) || 0) + 1);
+                    return map;
+                  }, [state.assignments]);
                   const entries = [
-                    { key: '__all', name: '全部', tint: 'var(--dsw-alias-label-primary,currentColor)', icon: '', active: allOn, run: all },
-                    { key: '__untagged', name: '未打标', tint: 'var(--dsw-alias-label-tertiary,#888)', icon: '', active: f.untagged === true,
-                      run: () => setFilter({ ids: [], mode: 'any', untagged: true }) },
+                    { key: '__all', name: '全部', tint: 'var(--dsw-alias-label-primary,currentColor)', icon: '', active: allOn },
+                    { key: '__untagged', name: '未打标', tint: 'var(--dsw-alias-label-tertiary,#888)', icon: '', active: f.untagged === true },
                   ];
-                  for (const tag of state.tags) {
-                    const active = oneOn(tag.id);
-                    entries.push({
-                      key: tag.id, name: tag.name, tint: tone(tag.color), icon: tag.icon || '', active,
-                      run: () => setFilter(active ? { ids: [], mode: 'any', untagged: false } : { ids: [tag.id], mode: 'any', untagged: false }),
-                    });
-                  }
+                  for (const tag of state.tags) entries.push({ key: tag.id, name: tag.name, tint: tone(tag.color), icon: tag.icon || '', active: oneOn(tag.id) });
                   const glyph = entry => entry.icon
                     ? h('span', { className: 'yxsl-railicon', style: { color: entry.tint } }, entry.icon)
                     : h('span', { className: 'yxsl-raildot', style: { '--tag': entry.tint } });
-                  // 悬停某个标签：把"这个标签里的会话"原样浮出来，跟点开看到的一样。
-                  const previewRows = preview && !preview.key.startsWith('__')
-                    ? sessionRows(state.assignments, preview.key, catalog.items || [], catalog.archived || [])
-                    : [];
-                  const previewEntry = preview ? entries.find(entry => entry.key === preview.key) : null;
+                  const commit = entry => setFilter(entry.active && entry.key !== '__all'
+                    ? { ids: [], mode: 'any', untagged: false }
+                    : previewOf(entry.key));
                   const railRows = entries.map(entry => h('button', {
                     key: 'r:' + entry.key, type: 'button', title: entry.name, 'aria-pressed': entry.active,
                     className: 'yxsl-railitem' + (entry.active ? ' is-on' : ''), style: { '--tag': entry.tint },
-                    onClick: entry.run,
-                    onMouseEnter: event => {
-                      const rect = event.currentTarget.getBoundingClientRect();
-                      setPreview(entry.key.startsWith('__') ? null : { key: entry.key, top: Math.round(rect.top), left: Math.round(rect.right + 6) });
-                    },
+                    onMouseEnter: () => hover.set(previewOf(entry.key)),
+                    onClick: () => { hover.set(null); commit(entry); },
                   }, glyph(entry)));
-                  return h('nav', {
-                    className: 'yxsl yxsl-rail', 'aria-label': '标签页签',
-                    onMouseLeave: () => setPreview(null),
-                  },
-                  h('div', { className: 'yxsl-railscroll' }, ...railRows),
-                  previewEntry && h('div', {
-                    className: 'yxsl-tagpreview', role: 'dialog', 'aria-label': previewEntry.name + ' 预览',
-                    style: { top: preview.top + 'px', left: preview.left + 'px' },
-                    onMouseLeave: () => setPreview(null),
-                  },
-                  h('div', { className: 'yxsl-tagpreviewhead' },
-                    glyph(previewEntry),
-                    h('span', { className: 'yxsl-tagpreviewtitle' }, previewEntry.name),
-                    h('span', { className: 'yxsl-tagpreviewcount' }, String(previewRows.length))),
-                  previewRows.length
-                    ? previewRows.slice(0, 20).map(row => h('button', {
-                      key: row.id, type: 'button', className: 'yxsl-tagpreviewrow', title: row.title,
-                      onClick: () => { previewEntry.run(); if (typeof props.open === 'function') props.open(row.id); },
-                    },
-                    h('span', { className: 'yxsl-tagpreviewtitle' }, row.title),
-                    row.state !== 'active' ? h('span', { className: 'yxsl-tagpreviewtime' }, row.state === 'archived' ? '已归档' : '已删除') : null))
-                    : h('div', { className: 'yxsl-tagpreviewempty' }, '这个标签下还没有会话')));
+                  const flyRows = entries.map(entry => h('button', {
+                    key: 'f:' + entry.key, type: 'button', 'aria-pressed': entry.active,
+                    className: 'yxsl-railflyitem' + (entry.active ? ' is-on' : ''), style: { '--tag': entry.tint },
+                    onMouseEnter: () => hover.set(previewOf(entry.key)),
+                    onClick: () => { hover.set(null); commit(entry); },
+                  }, glyph(entry),
+                  h('span', { className: 'yxsl-railflyname' }, entry.name),
+                  entry.key.startsWith('__') ? null : h('span', { className: 'yxsl-railcount' }, String(counts.get(entry.key) || 0))));
+                  return h('nav', { className: 'yxsl yxsl-rail', 'aria-label': '标签页签', onMouseLeave: () => hover.set(null) },
+                    h('div', { className: 'yxsl-railscroll' }, ...railRows),
+                    h('div', { className: 'yxsl-railflyout', role: 'group', 'aria-label': '标签' }, ...flyRows));
                 }
                 // 页签条自己出错时只吞掉自己，绝不连累原生会话列表。
                 class RailBoundary extends React.Component {
@@ -443,17 +429,27 @@ window.__ModuleLoader__.load({
                   render() { return this.state.failed ? null : this.props.children; }
                 }
                 function Browser(props) {
-                  const state = useSource(data), f = useSource(filter);
+                  const state = useSource(data), f = useSource(filter), hovering = useSource(hover);
+                  // 悬停预览：临时把会话列表切到那个标签，移开就回到已确定的筛选。
+                  const active = hovering || f;
+                  // 按标签看的时候不掺已归档的会话：归档的只在"全部"里由原生逻辑处理。
+                  const catalog = useSource(sessions);
+                  const archived = React.useMemo(() => new Set(catalog.archived || []), [catalog.archived]);
                   const useFilteredSessions = React.useCallback((selector = value => value) => {
                     const original = props.useSessions(value => value);
-                    const narrowed = React.useMemo(() => filterSnapshot(original, state, f), [original, state, f]);
+                    const narrowed = React.useMemo(() => {
+                      const base = filterSnapshot(original, state, active);
+                      if (archived.size === 0 || (!active.untagged && active.ids.length === 0)) return base;
+                      const ids = base.ids.filter(id => !archived.has(id));
+                      return ids.length === base.ids.length ? base : { ...base, ids };
+                    }, [original, state, active, archived]);
                     return selector(narrowed);
-                  }, [props.useSessions, state, f]);
+                  }, [props.useSessions, state, active, archived]);
                   // The native browser persists reconciled manual orders. Never save
                   // a filtered subset as the user's complete order or allow partial drag sorting.
-                  const actions = React.useMemo(() => protectOrder(props.actions, f), [props.actions, f]);
+                  const actions = React.useMemo(() => protectOrder(props.actions, active), [props.actions, active]);
                   const searchSessions = React.useCallback(async (...args) =>
-                    filterSearch(await props.searchSessions(...args), state, f), [props.searchSessions, state, f]);
+                    filterSearch(await props.searchSessions(...args), state, active), [props.searchSessions, state, active]);
                   React.useEffect(() => { updateUI({ adapter: typeof props.useSessions === 'function' }); }, [props.useSessions]);
                   const tree = h(Original, { ...props, actions, searchSessions,
                     ...(typeof props.useSessions === 'function' ? { useSessions: useFilteredSessions } : {}) });

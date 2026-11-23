@@ -103,9 +103,13 @@ function walk(node, visit) {
   walk(node.children, visit);
 }
 
-test('悬停某个标签会浮出该标签下的会话，和点开一样', async () => {
+test('悬停页签弹出所有标签名；划到某个标签，会话列表实时只剩它；点一下才定下来', async () => {
   const module = await boot();
-  const original = { component: () => null, children: { 'sidebar.session.row.trailing': true } };
+  let passed = null;
+  const original = {
+    component: p2 => { passed = p2; return null; },
+    children: { 'sidebar.session.row.trailing': true },
+  };
   const ctx = {
     effect: fn => { fn(); return () => {}; },
     get: () => ({ admit: () => ({}) }),
@@ -120,41 +124,47 @@ test('悬停某个标签会浮出该标签下的会话，和点开一样', async
   };
   module.apply(ctx);
   await new Promise(resolve => setTimeout(resolve, 10));
-  const Browser = original.component;
+
+  const ALL = { ids: ['session-a', 'session-b'], byId: { 'session-a': {}, 'session-b': {} } };
   const props = {
     wide: true,
-    useSessions: selector => selector({ ids: ['session-a', 'session-b'], byId: { 'session-a': {}, 'session-b': {} } }),
+    useSessions: selector => selector(ALL),
     actions: {}, searchSessions: async () => ({ items: [] }), open: () => {},
   };
+  const Browser = original.component;
 
   const tree = render(Browser(props));
-  const buttons = [];
-  walk(tree, node => { if (String(node?.className || '').includes('yxsl-railitem')) buttons.push(node); });
-  assert.equal(buttons.length, 4, '页签条应该有 全部 / 未打标 / 等待中 / 小任务 四项');
+  const railButtons = [];
+  walk(tree, node => { if (String(node?.className || '').includes('yxsl-railitem')) railButtons.push(node); });
+  assert.equal(railButtons.length, 4, '页签条应有 全部/未打标/等待中/小任务 四项');
 
-  let preview = null;
-  walk(tree, node => { if (String(node?.className || '').includes('yxsl-tagpreview')) preview = node; });
-  assert.equal(preview, null, '不悬停时不该有预览浮层');
-
-  // 悬停「等待中」(t1)
-  const target = buttons.find(node => node.props?.title === '等待中');
-  assert.ok(target, '找不到「等待中」页签');
-  target.props.onMouseEnter({ currentTarget: { getBoundingClientRect: () => ({ top: 40, right: 26 }) } });
-
-  const tree2 = render(Browser(props));
-  const rows = [];
-  let preview2 = null;
-  walk(tree2, node => {
-    if (String(node?.className || '').includes('yxsl-tagpreviewrow')) rows.push(node);
-    if (String(node?.className || '').includes('yxsl-tagpreview')) preview2 = preview2 || node;
-  });
-  assert.ok(preview2, '悬停后应该出现预览浮层');
-  const titles = rows.map(node => {
-    const child = node.children.find(c => String(c?.className || '').includes('yxsl-tagpreviewtitle'));
-    const text = child?.children;
+  const flyRows = [];
+  walk(tree, node => { if (String(node?.className || '').includes('yxsl-railflyitem')) flyRows.push(node); });
+  assert.equal(flyRows.length, 4, '悬停区应列出全部四项标签名');
+  const flyNames = flyRows.map(node => {
+    const name = node.children.find(c => String(c?.className || '').includes('yxsl-railflyname'));
+    const text = name?.children;
     return Array.isArray(text) ? text.flat().join('') : String(text);
   });
-  assert.deepEqual(titles, ['会话A', '会话B'], '预览里应该是这个标签下的会话');
+  assert.deepEqual(flyNames, ['全部', '未打标', '等待中', '小任务']);
+
+  // 未悬停时，原生列表拿到的是全部会话
+  assert.deepEqual(passed.useSessions(v => v).ids, ['session-a', 'session-b']);
+
+  // 划到「小任务」(t2)：只有 session-b 带这个标签
+  const small = railButtons.find(node => node.props?.title === '小任务');
+  assert.ok(small, '找不到「小任务」页签');
+  small.props.onMouseEnter();
+  render(Browser(props));
+  assert.deepEqual(passed.useSessions(v => v).ids, ['session-b'], '悬停时应实时切到该标签的会话');
+
+  // 移出页签区：回到全部
+  const nav = [];
+  walk(tree, node => { if (String(node?.className || '').includes('yxsl-rail') && node?.props?.onMouseLeave) nav.push(node); });
+  assert.ok(nav.length, '找不到页签条容器');
+  nav[0].props.onMouseLeave();
+  render(Browser(props));
+  assert.deepEqual(passed.useSessions(v => v).ids, ['session-a', 'session-b'], '移开后应还原');
 });
 
 test('侧栏收起（wide=false）时不改结构', async () => {

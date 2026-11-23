@@ -1,6 +1,6 @@
 {
   "name": "dsh-session-label-tabs",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "DSH 会话标签页签：在侧栏会话列表上方按标签分页签，点一下只看该标签的会话。Fork 自 dsh-session-labels（MIT）。",
   "type": "module",
   "main": "./index.js",
