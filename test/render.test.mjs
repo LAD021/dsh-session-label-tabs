@@ -19,7 +19,7 @@ const PAYLOAD = {
   ],
   assignments: { 'session-a': ['t1'], 'session-b': ['t1', 't2'] },
   sessions: {
-    ready: true, archived: [],
+    ready: true, archived: ['session-a'],
     items: [
       { sessionId: 'session-a', title: '会话A', updatedAt: 2 },
       { sessionId: 'session-b', title: '会话B', updatedAt: 1 },
@@ -147,6 +147,16 @@ test('悬停页签弹出所有标签名；划到某个标签，会话列表实�
     return Array.isArray(text) ? text.flat().join('') : String(text);
   });
   assert.deepEqual(flyNames, ['全部', '未打标', '等待中', '小任务']);
+
+  // 计数只算未归档：session-a 已归档，所以「等待中」只剩 1 条
+  const counts = {};
+  flyRows.forEach(node => {
+    const name = node.children.find(c => String(c?.className || '').includes('yxsl-railflyname'));
+    const count = node.children.find(c => String(c?.className || '').includes('yxsl-railcount'));
+    const label = Array.isArray(name?.children) ? name.children.flat().join('') : String(name?.children);
+    if (count) counts[label] = Array.isArray(count.children) ? count.children.flat().join('') : String(count.children);
+  });
+  assert.deepEqual(counts, { 等待中: '1', 小任务: '1' }, '计数应当是未归档的会话数');
 
   // 未悬停时，原生列表拿到的是全部会话
   assert.deepEqual(passed.useSessions(v => v).ids, ['session-a', 'session-b']);

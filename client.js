@@ -380,7 +380,8 @@ window.__ModuleLoader__.load({
                 // 贴左边缘的一列图标 + 悬停弹出的名字浮层：
                 // 鼠标划到哪个名字，会话列表就临时切到那个标签；点一下才定下来。
                 function TagRail() {
-                  const state = useSource(data), f = useSource(filter);
+                  const state = useSource(data), f = useSource(filter), catalog = useSource(sessions);
+                  const archived = React.useMemo(() => new Set(catalog.archived || []), [catalog.archived]);
                   const allOn = !f.untagged && f.ids.length === 0;
                   const oneOn = id => !f.untagged && f.ids.length === 1 && f.ids[0] === id;
                   const previewOf = key => key === '__all'
@@ -388,11 +389,15 @@ window.__ModuleLoader__.load({
                     : key === '__untagged'
                       ? { ids: [], mode: 'any', untagged: true }
                       : { ids: [key], mode: 'any', untagged: false };
+                  // 计数只算没归档的会话：跟列表里实际看得到的一致。
                   const counts = React.useMemo(() => {
                     const map = new Map();
-                    for (const ids of Object.values(state.assignments || {})) for (const id of ids) map.set(id, (map.get(id) || 0) + 1);
+                    for (const [sessionId, ids] of Object.entries(state.assignments || {})) {
+                      if (archived.has(sessionId)) continue;
+                      for (const id of ids) map.set(id, (map.get(id) || 0) + 1);
+                    }
                     return map;
-                  }, [state.assignments]);
+                  }, [state.assignments, archived]);
                   const entries = [
                     { key: '__all', name: '全部', tint: 'var(--dsw-alias-label-primary,currentColor)', icon: '', active: allOn },
                     { key: '__untagged', name: '未打标', tint: 'var(--dsw-alias-label-tertiary,#888)', icon: '', active: f.untagged === true },
