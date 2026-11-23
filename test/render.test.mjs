@@ -20,8 +20,8 @@ const PAYLOAD = {
   assignments: { 'session-a': ['t1'], 'session-b': ['t1', 't2'] },
   sessions: {
     ready: true,
-    total: 3,
-    archived: ['session-a'],
+    total: 2,
+    archived: ['session-a', 'session-d'],
     items: [
       { sessionId: 'session-a', title: '会话A', updatedAt: 2 },
       { sessionId: 'session-b', title: '会话B', updatedAt: 1 },
@@ -158,7 +158,7 @@ test('悬停页签弹出所有标签名；划到某个标签，会话列表实�
     const label = Array.isArray(name?.children) ? name.children.flat().join('') : String(name?.children);
     if (count) counts[label] = Array.isArray(count.children) ? count.children.flat().join('') : String(count.children);
   });
-  assert.deepEqual(counts, { 全部: '3', 未打标: '2', 等待中: '1', 小任务: '1' }, '计数应当是未归档的会话数；未打标 = 总数 - 已打标' );
+  assert.deepEqual(counts, { 全部: '2', 未打标: '1', 等待中: '1', 小任务: '1' }, '计数应当是未归档的会话数；未打标 = 总数 - 已打标');
 
   // 未悬停时，原生列表拿到的是全部会话
   assert.deepEqual(passed.useSessions(v => v).ids, ['session-a', 'session-b']);
@@ -177,6 +177,40 @@ test('悬停页签弹出所有标签名；划到某个标签，会话列表实�
   nav[0].props.onMouseLeave();
   render(Browser(props));
   assert.deepEqual(passed.useSessions(v => v).ids, ['session-a', 'session-b'], '移开后应还原');
+});
+
+test('未打标视图同样剔除已归档会话', async () => {
+  const module = await boot();
+  let passed = null;
+  const original = { component: p2 => { passed = p2; return null; }, children: { 'sidebar.session.row.trailing': true } };
+  const ctx = {
+    effect: fn => { fn(); return () => {}; },
+    get: () => ({ admit: () => ({}) }),
+    slots: {
+      inject(name, callback) { if (name === 'sidebar.workspaces') callback(); return () => {}; },
+      register() { return () => {}; },
+      entries(name) { return name === 'sidebar.workspaces' ? [original] : []; },
+      subscribe() { return () => {}; },
+    },
+    contextMenus: { register: () => () => {}, close() {}, notify() {}, open() {}, active: null },
+    uiWorkspace: {},
+  };
+  module.apply(ctx);
+  await new Promise(resolve => setTimeout(resolve, 10));
+
+  // session-c 没有标签且已归档：未打标视图里不该出现
+  const ALL = { ids: ['session-a', 'session-b', 'session-c', 'session-d'], byId: { 'session-a': {}, 'session-b': {}, 'session-c': {}, 'session-d': {} } };
+  const props = { wide: true, useSessions: selector => selector(ALL), actions: {}, searchSessions: async () => ({ items: [] }), open: () => {} };
+  const tree = render(original.component(props));
+  const untaggedButton = [];
+  walk(tree, node => {
+    if (String(node?.className || '').includes('yxsl-railitem') && node.props?.title === '未打标') untaggedButton.push(node);
+  });
+  assert.equal(untaggedButton.length, 1, '找不到「未打标」页签');
+  untaggedButton[0].props.onClick();
+  render(original.component(props));
+  const ids = passed.useSessions(v => v).ids;
+  assert.deepEqual(ids, ['session-c'], '未打标视图应只剩未归档的 session-c（a/b 有标签，d 已归档）');
 });
 
 test('侧栏收起（wide=false）时不改结构', async () => {
