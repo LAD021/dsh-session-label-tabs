@@ -1,0 +1,4 @@
+# dsh-session-label-tabs bundle patch.
+- insert:
+    - id: session-label-tabs
+      name: 'dsh-session-label-tabs'
