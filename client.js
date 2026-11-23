@@ -1,5 +1,5 @@
 window.__ModuleLoader__.load({
-  id: 'dsh-session-labels',
+  id: 'dsh-session-label-tabs',
   factory(require) {
     const React = require('react');
     const { createPortal } = require('react-dom');
@@ -71,7 +71,7 @@ window.__ModuleLoader__.load({
 .yxsl-marks{display:inline-flex;gap:3px;align-items:center;flex:none}.yxsl-title-color{color:var(--yxsl-color)!important}
 .yxsl-row-action{flex:none;display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;margin:-4px;border:0;border-radius:var(--dsw-radius-xs);padding:0;background:transparent;cursor:pointer;color:var(--dsw-alias-label-tertiary)}.yxsl-row-action:focus-visible{outline-offset:-2px}@media (hover:hover){.yxsl-row-action:hover{color:var(--dsw-alias-label-primary)}}
 .yxsl-empty{padding:18px 0;text-align:center;color:var(--dsw-alias-label-tertiary,#888)}
-.yxsl-shell{display:flex;align-items:stretch;height:100%;min-width:0}
+.yxsl-shell{display:flex;align-items:stretch;flex:1 1 auto;width:100%;height:100%;min-width:0;min-height:0;overflow:hidden}
 .yxsl-rail{flex:0 0 46px;width:46px;overflow:hidden;border-right:1px solid var(--dsw-alias-border-l1,#8883);display:flex;background:var(--dsw-alias-bg-layer-2,transparent);transition:flex-basis .12s ease,width .12s ease}
 .yxsl-rail:hover{flex:0 0 172px;width:172px}
 .yxsl-railscroll{display:flex;flex-direction:column;gap:2px;padding:6px 5px;overflow-y:auto;overflow-x:hidden;width:100%}
@@ -83,7 +83,7 @@ window.__ModuleLoader__.load({
 .yxsl-railname{opacity:0;transition:opacity .1s ease;overflow:hidden;text-overflow:ellipsis}
 .yxsl-rail:hover .yxsl-railname{opacity:1}
 .yxsl-railcount{margin-left:auto;font-size:11px;opacity:.55}
-.yxsl-shellbody{flex:1 1 auto;min-width:0;display:flex;flex-direction:column;overflow:hidden}
+.yxsl-shellbody{flex:1 1 auto;min-width:0;min-height:0;height:100%;display:flex;flex-direction:column;overflow:hidden}
 `;
     return {
       // Exposed pure helpers permit regression tests without a browser or private APIs.
@@ -392,6 +392,13 @@ window.__ModuleLoader__.load({
                   return h('nav', { className: 'yxsl yxsl-rail', 'aria-label': '标签页签' },
                     h('div', { className: 'yxsl-railscroll' }, ...rows));
                 }
+                // 页签条自己出错时只吞掉自己，绝不连累原生会话列表。
+                class RailBoundary extends React.Component {
+                  constructor(props) { super(props); this.state = { failed: false }; }
+                  static getDerivedStateFromError() { return { failed: true }; }
+                  componentDidCatch(error) { console.warn('[session-label-tabs] rail failed', error); }
+                  render() { return this.state.failed ? null : this.props.children; }
+                }
                 function Browser(props) {
                   const state = useSource(data), f = useSource(filter);
                   const useFilteredSessions = React.useCallback((selector = value => value) => {
@@ -405,11 +412,13 @@ window.__ModuleLoader__.load({
                   const searchSessions = React.useCallback(async (...args) =>
                     filterSearch(await props.searchSessions(...args), state, f), [props.searchSessions, state, f]);
                   React.useEffect(() => { updateUI({ adapter: typeof props.useSessions === 'function' }); }, [props.useSessions]);
+                  const tree = h(Original, { ...props, actions, searchSessions,
+                    ...(typeof props.useSessions === 'function' ? { useSessions: useFilteredSessions } : {}) });
+                  // Sidebar collapsed to rail (icon-only) or no width info: never restructure it.
+                  if (props.wide === false) return tree;
                   return h('div', { className: 'yxsl-shell' },
-                    h(TagRail),
-                    h('div', { className: 'yxsl-shellbody' },
-                      h(Original, { ...props, actions, searchSessions,
-                        ...(typeof props.useSessions === 'function' ? { useSessions: useFilteredSessions } : {}) })));
+                    h(RailBoundary, {}, h(TagRail)),
+                    h('div', { className: 'yxsl-shellbody' }, tree));
                 }
                 saved.set(entry, { Original, Browser });
                 entry.component = Browser;
