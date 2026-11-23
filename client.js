@@ -112,12 +112,22 @@ window.__ModuleLoader__.load({
           const f = filter.getSnapshot(), ids = f.ids.filter(id => next.tags.some(tag => tag.id === id));
           if (ids.length !== f.ids.length) setFilter({ ...f, ids });
         }
+        // 记住"现在看的是哪个标签"：localStorage 跨重启有效，sessionStorage 只是旧版的兜底。
+        function readSaved() {
+          for (const box of ['localStorage', 'sessionStorage']) {
+            try {
+              const raw = window[box]?.getItem(NS + ':filter');
+              if (raw) return JSON.parse(raw);
+            } catch { /* 私密窗口或禁用存储 */ }
+          }
+          return null;
+        }
         function setFilter(next) {
           filter.set(next);
-          try { sessionStorage.setItem(NS + ':filter', JSON.stringify(next)); } catch { /* private browsing */ }
+          try { window.localStorage.setItem(NS + ':filter', JSON.stringify(next)); } catch { /* private browsing */ }
         }
         try {
-          const saved = JSON.parse(sessionStorage.getItem(NS + ':filter') || 'null');
+          const saved = readSaved();
           if (Array.isArray(saved?.ids) && saved.ids.every(id => typeof id === 'string') && ['any', 'all'].includes(saved.mode)) filter.set({ ids: saved.ids, mode: saved.mode, untagged: saved.untagged === true });
         } catch { /* nonessential window-local preference */ }
         async function api(command) {
@@ -392,12 +402,17 @@ window.__ModuleLoader__.load({
                   // 计数只算没归档的会话：跟列表里实际看得到的一致。
                   const counts = React.useMemo(() => {
                     const map = new Map();
+                    let tagged = 0;
                     for (const [sessionId, ids] of Object.entries(state.assignments || {})) {
-                      if (archived.has(sessionId)) continue;
+                      if (archived.has(sessionId) || !ids.length) continue;
+                      tagged++;
                       for (const id of ids) map.set(id, (map.get(id) || 0) + 1);
                     }
+                    const total = Number(catalog.total || 0);
+                    map.set('__all', total);
+                    map.set('__untagged', Math.max(0, total - tagged));
                     return map;
-                  }, [state.assignments, archived]);
+                  }, [state.assignments, archived, catalog.total]);
                   const entries = [
                     { key: '__all', name: '全部', tint: 'var(--dsw-alias-label-primary,currentColor)', icon: '', active: allOn },
                     { key: '__untagged', name: '未打标', tint: 'var(--dsw-alias-label-tertiary,#888)', icon: '', active: f.untagged === true },
@@ -422,7 +437,7 @@ window.__ModuleLoader__.load({
                     onClick: () => { hover.set(null); commit(entry); },
                   }, glyph(entry),
                   h('span', { className: 'yxsl-railflyname' }, entry.name),
-                  entry.key.startsWith('__') ? null : h('span', { className: 'yxsl-railcount' }, String(counts.get(entry.key) || 0))));
+                  h('span', { className: 'yxsl-railcount' }, String(counts.get(entry.key) || 0))));
                   return h('nav', { className: 'yxsl yxsl-rail', 'aria-label': '标签页签', onMouseLeave: () => hover.set(null) },
                     h('div', { className: 'yxsl-railscroll' }, ...railRows),
                     h('div', { className: 'yxsl-railflyout', role: 'group', 'aria-label': '标签' }, ...flyRows));

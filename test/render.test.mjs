@@ -19,7 +19,9 @@ const PAYLOAD = {
   ],
   assignments: { 'session-a': ['t1'], 'session-b': ['t1', 't2'] },
   sessions: {
-    ready: true, archived: ['session-a'],
+    ready: true,
+    total: 3,
+    archived: ['session-a'],
     items: [
       { sessionId: 'session-a', title: '会话A', updatedAt: 2 },
       { sessionId: 'session-b', title: '会话B', updatedAt: 1 },
@@ -156,7 +158,7 @@ test('悬停页签弹出所有标签名；划到某个标签，会话列表实�
     const label = Array.isArray(name?.children) ? name.children.flat().join('') : String(name?.children);
     if (count) counts[label] = Array.isArray(count.children) ? count.children.flat().join('') : String(count.children);
   });
-  assert.deepEqual(counts, { 等待中: '1', 小任务: '1' }, '计数应当是未归档的会话数');
+  assert.deepEqual(counts, { 全部: '3', 未打标: '2', 等待中: '1', 小任务: '1' }, '计数应当是未归档的会话数；未打标 = 总数 - 已打标' );
 
   // 未悬停时，原生列表拿到的是全部会话
   assert.deepEqual(passed.useSessions(v => v).ids, ['session-a', 'session-b']);

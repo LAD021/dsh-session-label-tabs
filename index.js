@@ -50,16 +50,24 @@ export function handler(ctx, store) {
   };
 }
 
-/** 首次运行写一份跟当前状态一致的种子配置，让人和 AI 都有东西可改。 */
+/**
+ * 首次运行：把包里的 labels.config.default.json 复制成用户配置。
+ * 包里那份是"默认配置"，随仓库一起发布；用户可以随便改自己那份。
+ */
 function seedConfig(store, file) {
-  const state = store.snapshot();
-  const style = {};
-  for (const tag of state.tags) style[tag.name] = { color: tag.color, icon: tag.icon ?? '' };
-  const config = {
-    $comment: '改这个文件后约 1.5 秒生效：order 决定左右页签的先后，style 按标签名设置 color(#RRGGBB) 与 icon(任意 1-8 个可见字符)。',
-    order: state.tags.map(tag => tag.name),
-    style,
+  const fallback = () => {
+    const state = store.snapshot();
+    const style = {};
+    for (const tag of state.tags) style[tag.name] = { color: tag.color, icon: tag.icon ?? '' };
+    return { order: state.tags.map(tag => tag.name), style, appearance: state.appearance };
   };
+  let config;
+  try {
+    config = JSON.parse(readFileSync(new URL('./labels.config.default.json', import.meta.url), 'utf8'));
+  } catch (error) {
+    console.warn('[session-label-tabs] 读不到默认配置，改用当前状态生成：' + error.message);
+    config = fallback();
+  }
   try { writeFileSync(file, JSON.stringify(config, null, 2) + '\n', 'utf8'); }
   catch (error) { console.warn('[session-label-tabs] 无法写入种子配置：' + error.message); }
 }
@@ -82,11 +90,15 @@ export function applyConfig(store, file) {
   for (const [label, spec] of Object.entries(style)) {
     const tag = byName.get(String(label).toLocaleLowerCase());
     if (!tag || !spec || typeof spec !== 'object') continue;
-    const command = { op: 'style', id: tag.id };
-    if (typeof spec.color === 'string') command.color = spec.color;
-    if (spec.icon !== undefined) command.icon = spec.icon;
-    try { store.mutate(command); }
-    catch (error) { console.warn('[session-label-tabs] 配置样式被拒绝（' + label + '）：' + error.message); }
+    // 颜色和图标分开写：坏颜色不该把图标一起拖下水。
+    if (typeof spec.color === 'string') {
+      try { store.mutate({ op: 'style', id: tag.id, color: spec.color }); }
+      catch (error) { console.warn('[session-label-tabs] 配置颜色被拒绝（' + label + '）：' + error.message); }
+    }
+    if (spec.icon !== undefined) {
+      try { store.mutate({ op: 'style', id: tag.id, icon: spec.icon }); }
+      catch (error) { console.warn('[session-label-tabs] 配置图标被拒绝（' + label + '）：' + error.message); }
+    }
   }
   if (Array.isArray(config.order) && config.order.length) {
     const known = new Set(store.snapshot().tags.map(tag => tag.id));

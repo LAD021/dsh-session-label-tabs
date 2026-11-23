@@ -32,6 +32,11 @@ DSH 会话标签**页签**：在侧栏会话列表上方按标签分页签，点
 dsh plugin --profile desktop add "link:<本仓库路径>"
 ```
 
+## 默认配置
+
+仓库里带着 `labels.config.default.json`（同时列在 `package.json` 的 `files` 里，随包发布）。插件首次运行把它复制成
+`%USERPROFILE%\.dsh\session-labels\labels.config.json`；读不到这份默认文件时才回退成"按当前标签生成"。
+
 ## 让 AI / 脚本改样式：`labels.config.json`
 
 标签的**排序、颜色、图标**不必点界面。改这个文件即可（与数据库同目录）：
@@ -59,7 +64,8 @@ dsh plugin --profile desktop add "link:<本仓库路径>"
 - `appearance`：`tint`（标题着色）或 `marks`（标签符号），可不写。
 - 保存后约 **1.5 秒**由 Host 的文件监听自动应用，不需要重启、不需要开界面。
 - 文件内容会被算指纹记进库：**同一个内容只应用一次**，所以你之后在界面里手动改过的样式不会被反复覆盖；改文件内容才会再次生效。
-- 文件不存在时会自动生成一份与当前状态一致的种子配置。
+- 文件不存在时会从包里的 `labels.config.default.json` 复制一份。
+- 当前选中的标签存在 `localStorage`（`youxia-session-labels:filter`），**重启后仍然记得**，不会退回全量。
 
 ## HTTP API
 
