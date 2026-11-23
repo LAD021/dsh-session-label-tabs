@@ -8,6 +8,7 @@ import { dirname, join } from 'node:path';
 import vm from 'node:vm';
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
+let activeReact = null;
 
 const PAYLOAD = {
   revision: 3,
@@ -17,6 +18,13 @@ const PAYLOAD = {
     { id: 't2', name: '小任务', color: '#34C759', icon: '' },
   ],
   assignments: { 'session-a': ['t1'], 'session-b': ['t1', 't2'] },
+  sessions: {
+    ready: true, archived: [],
+    items: [
+      { sessionId: 'session-a', title: '会话A', updatedAt: 2 },
+      { sessionId: 'session-b', title: '会话B', updatedAt: 1 },
+    ],
+  },
 };
 
 async function boot() {
@@ -27,9 +35,16 @@ async function boot() {
     constructor(props) { this.props = props; this.state = {}; }
     setState(partial) { this.state = { ...this.state, ...partial }; }
   }
+  let hookIndex = 0;
+  const hookState = [];
   const React = {
     createElement, Fragment: 'Fragment', Component,
-    useState: value => [value, () => {}],
+    useState: initial => {
+      const slot = hookIndex++;
+      if (!(slot in hookState)) hookState[slot] = initial;
+      return [hookState[slot], next => { hookState[slot] = typeof next === 'function' ? next(hookState[slot]) : next; }];
+    },
+    __resetHooks: () => { hookIndex = 0; },
     useMemo: fn => fn(),
     useCallback: fn => fn,
     useEffect: () => {},
@@ -58,6 +73,7 @@ async function boot() {
     if (specifier === 'react-dom') return { createPortal: () => null };
     throw new Error('unexpected require: ' + specifier);
   });
+  activeReact = React;
   return module;
 }
 
@@ -74,9 +90,10 @@ function render(node) {
       instance.state = instance.state || {};
       return render(type.prototype.render.call(instance));
     }
+    if (activeReact && activeReact.__resetHooks) activeReact.__resetHooks();
     return render(type({ ...props, children }));
   }
-  return { type, className: props?.className, children: render(children) };
+  return { type, className: props?.className, props, children: render(children) };
 }
 
 function walk(node, visit) {
@@ -86,10 +103,9 @@ function walk(node, visit) {
   walk(node.children, visit);
 }
 
-test('sidebar.workspaces 的包装组件能渲染出页签条与预览浮层', async () => {
+test('悬停某个标签会浮出该标签下的会话，和点开一样', async () => {
   const module = await boot();
   const original = { component: () => null, children: { 'sidebar.session.row.trailing': true } };
-  const listeners = [];
   const ctx = {
     effect: fn => { fn(); return () => {}; },
     get: () => ({ admit: () => ({}) }),
@@ -97,38 +113,48 @@ test('sidebar.workspaces 的包装组件能渲染出页签条与预览浮层', a
       inject(name, callback) { if (name === 'sidebar.workspaces') callback(); return () => {}; },
       register() { return () => {}; },
       entries(name) { return name === 'sidebar.workspaces' ? [original] : []; },
-      subscribe(name, callback) { listeners.push(callback); return () => {}; },
+      subscribe() { return () => {}; },
     },
     contextMenus: { register: () => () => {}, close() {}, notify() {}, open() {}, active: null },
     uiWorkspace: {},
   };
   module.apply(ctx);
-  // 让 refreshed payload 落进 store
   await new Promise(resolve => setTimeout(resolve, 10));
   const Browser = original.component;
-  assert.notEqual(Browser, undefined);
   const props = {
     wide: true,
     useSessions: selector => selector({ ids: ['session-a', 'session-b'], byId: { 'session-a': {}, 'session-b': {} } }),
-    actions: {}, searchSessions: async () => ({ items: [] }),
+    actions: {}, searchSessions: async () => ({ items: [] }), open: () => {},
   };
+
   const tree = render(Browser(props));
-  let rail = null, flyout = null;
-  walk(tree, node => {
-    const cls = String(node?.className || '');
-    if (cls.includes('yxsl-rail') && !cls.includes('flyout')) rail = rail || node;
-    if (cls.includes('yxsl-railflyout')) flyout = flyout || node;
+  const buttons = [];
+  walk(tree, node => { if (String(node?.className || '').includes('yxsl-railitem')) buttons.push(node); });
+  assert.equal(buttons.length, 4, '页签条应该有 全部 / 未打标 / 等待中 / 小任务 四项');
+
+  let preview = null;
+  walk(tree, node => { if (String(node?.className || '').includes('yxsl-tagpreview')) preview = node; });
+  assert.equal(preview, null, '不悬停时不该有预览浮层');
+
+  // 悬停「等待中」(t1)
+  const target = buttons.find(node => node.props?.title === '等待中');
+  assert.ok(target, '找不到「等待中」页签');
+  target.props.onMouseEnter({ currentTarget: { getBoundingClientRect: () => ({ top: 40, right: 26 }) } });
+
+  const tree2 = render(Browser(props));
+  const rows = [];
+  let preview2 = null;
+  walk(tree2, node => {
+    if (String(node?.className || '').includes('yxsl-tagpreviewrow')) rows.push(node);
+    if (String(node?.className || '').includes('yxsl-tagpreview')) preview2 = preview2 || node;
   });
-  assert.ok(rail, '没有渲染出 .yxsl-rail');
-  assert.ok(flyout, '没有渲染出 .yxsl-railflyout 预览浮层');
-  const names = [];
-  walk(flyout, node => {
-    if (String(node?.className || '').includes('yxsl-railflyname')) {
-      const child = node.children;
-      names.push(Array.isArray(child) ? child.flat().join('') : String(child));
-    }
+  assert.ok(preview2, '悬停后应该出现预览浮层');
+  const titles = rows.map(node => {
+    const child = node.children.find(c => String(c?.className || '').includes('yxsl-tagpreviewtitle'));
+    const text = child?.children;
+    return Array.isArray(text) ? text.flat().join('') : String(text);
   });
-  assert.deepEqual(names, ['全部', '未打标', '等待中', '小任务']);
+  assert.deepEqual(titles, ['会话A', '会话B'], '预览里应该是这个标签下的会话');
 });
 
 test('侧栏收起（wide=false）时不改结构', async () => {
