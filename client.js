@@ -71,20 +71,22 @@ window.__ModuleLoader__.load({
 .yxsl-marks{display:inline-flex;gap:3px;align-items:center;flex:none}.yxsl-title-color{color:var(--yxsl-color)!important}
 .yxsl-row-action{flex:none;display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;margin:-4px;border:0;border-radius:var(--dsw-radius-xs);padding:0;background:transparent;cursor:pointer;color:var(--dsw-alias-label-tertiary)}.yxsl-row-action:focus-visible{outline-offset:-2px}@media (hover:hover){.yxsl-row-action:hover{color:var(--dsw-alias-label-primary)}}
 .yxsl-empty{padding:18px 0;text-align:center;color:var(--dsw-alias-label-tertiary,#888)}
-.yxsl-shell{display:flex;align-items:stretch;flex:1 1 auto;width:100%;height:100%;min-width:0;min-height:0;overflow:hidden}
-.yxsl-rail{flex:0 0 var(--yxsl-rail-w,26px);width:var(--yxsl-rail-w,26px);overflow:hidden;display:flex;background:transparent;transition:flex-basis .12s ease,width .12s ease}
-.yxsl-rail:hover{flex:0 0 176px;width:176px;background:var(--dsw-specific-menu,var(--dsw-alias-bg-layer-2,#fff));box-shadow:0 0 0 .5px var(--dsw-alias-border-l1,#8883),6px 0 18px #0002;z-index:3}
-.yxsl-railscroll{display:flex;flex-direction:column;gap:2px;padding:6px 0;overflow-y:auto;overflow-x:hidden;width:100%;align-items:center}
-.yxsl-rail:hover .yxsl-railscroll{padding:6px 5px;align-items:stretch}
-.yxsl-railitem{display:flex;align-items:center;gap:8px;height:24px;padding:0 6px;border:0;border-radius:6px;background:transparent;color:inherit;font-size:12px;white-space:nowrap;text-align:left;flex:none;box-sizing:border-box;width:100%}
-.yxsl-rail:not(:hover) .yxsl-railitem{justify-content:center;padding:0;gap:0;width:22px;margin:0 auto}
-.yxsl-railicon{flex:0 0 16px;width:16px;text-align:center;font-size:13px;line-height:1;overflow:hidden}
-.yxsl-railitem:hover{background:color-mix(in srgb,currentColor 8%,transparent)}
-.yxsl-railitem.is-on{background:color-mix(in srgb,var(--tag,currentColor) 18%,transparent);box-shadow:inset 2px 0 0 var(--tag,currentColor)}
-.yxsl-raildot{flex:0 0 10px;width:10px;height:10px;border-radius:50%;background:var(--tag,currentColor);box-shadow:inset 0 0 0 1px #0002}
-.yxsl-railname{opacity:0;transition:opacity .1s ease;overflow:hidden;text-overflow:ellipsis}
-.yxsl-rail:hover .yxsl-railname{opacity:1}
-.yxsl-railcount{margin-left:auto;font-size:11px;opacity:.55}
+.yxsl-shell{display:flex;align-items:stretch;flex:1 1 auto;width:100%;height:100%;min-width:0;min-height:0}
+.yxsl-rail{position:relative;flex:0 0 26px;width:26px;display:flex;background:transparent;z-index:6}
+.yxsl-railscroll{display:flex;flex-direction:column;gap:2px;padding:6px 2px;overflow-y:auto;overflow-x:hidden;width:26px;align-items:center;scrollbar-width:none}
+.yxsl-railscroll::-webkit-scrollbar{width:0;height:0}
+.yxsl-railitem{display:flex;align-items:center;justify-content:center;width:22px;height:24px;padding:0;border:0;border-radius:6px;background:transparent;color:inherit;flex:none;box-sizing:border-box}
+.yxsl-railitem:hover{background:color-mix(in srgb,currentColor 10%,transparent)}
+.yxsl-railitem.is-on{background:color-mix(in srgb,var(--tag,currentColor) 20%,transparent);box-shadow:inset 2px 0 0 var(--tag,currentColor)}
+.yxsl-railicon{font-size:13px;line-height:1;width:16px;text-align:center;overflow:hidden}
+.yxsl-raildot{width:10px;height:10px;border-radius:50%;background:var(--tag,currentColor);box-shadow:inset 0 0 0 1px #0002}
+.yxsl-railflyout{position:absolute;left:calc(100% - 1px);top:4px;max-height:calc(100% - 8px);width:176px;display:none;flex-direction:column;gap:1px;padding:6px;overflow-y:auto;background:var(--dsw-specific-menu,#fff);border-radius:8px;box-shadow:0 0 0 .5px var(--dsw-alias-border-l1,#8884),8px 6px 24px #0003;z-index:30}
+.yxsl-rail:hover .yxsl-railflyout{display:flex}
+.yxsl-railflyitem{display:flex;align-items:center;gap:8px;height:26px;padding:0 8px;border:0;border-radius:6px;background:transparent;color:inherit;font:inherit;font-size:12px;white-space:nowrap;text-align:left;width:100%;flex:none;cursor:pointer;box-sizing:border-box}
+.yxsl-railflyitem:hover{background:color-mix(in srgb,currentColor 8%,transparent)}
+.yxsl-railflyitem.is-on{background:color-mix(in srgb,var(--tag,currentColor) 16%,transparent)}
+.yxsl-railflyname{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis}
+.yxsl-railcount{font-size:11px;opacity:.5;font-variant-numeric:tabular-nums}
 .yxsl-shellbody{flex:1 1 auto;min-width:0;min-height:0;height:100%;display:flex;flex-direction:column;overflow:hidden}
 `;
     return {
@@ -372,31 +374,48 @@ window.__ModuleLoader__.load({
                 const Original = entry.component;
                 // 左侧页签条：标签再多也只是一列，竖着滚，不占横向空间。
                 // 收起时只有彩色圆点（46px），鼠标移上去展开成 172px 显示名字。
+                // 贴边的一列图标；鼠标悬停只弹出"预览"浮层，不挤动会话列表，
+                // 点图标或点浮层里的名字都能选中。
                 function TagRail() {
                   const state = useSource(data), f = useSource(filter);
                   const allOn = !f.untagged && f.ids.length === 0;
                   const oneOn = id => !f.untagged && f.ids.length === 1 && f.ids[0] === id;
-                  const item = (key, tagStyle, label, on, onClick, glyph) => h('button', {
-                    key, type: 'button', title: label, 'aria-pressed': on,
-                    className: 'yxsl-railitem' + (on ? ' is-on' : ''), style: { '--tag': tagStyle }, onClick,
-                  }, glyph
-                    ? h('span', { className: 'yxsl-railicon', style: { color: tagStyle } }, glyph)
-                    : h('span', { className: 'yxsl-raildot' }),
-                  h('span', { className: 'yxsl-railname' }, label));
-                  const rows = [
-                    item('__all', 'var(--dsw-alias-label-primary,currentColor)', '全部', allOn,
-                      () => setFilter({ ids: [], mode: 'any', untagged: false })),
-                    item('__untagged', 'var(--dsw-alias-label-tertiary,#888)', '未打标', f.untagged === true,
-                      () => setFilter({ ids: [], mode: 'any', untagged: true })),
+                  const counts = React.useMemo(() => {
+                    const map = new Map();
+                    for (const ids of Object.values(state.assignments || {})) {
+                      for (const id of ids) map.set(id, (map.get(id) || 0) + 1);
+                    }
+                    return map;
+                  }, [state.assignments]);
+                  const all = () => setFilter({ ids: [], mode: 'any', untagged: false });
+                  const entries = [
+                    { key: '__all', name: '全部', tint: 'var(--dsw-alias-label-primary,currentColor)', icon: '', active: allOn, run: all },
+                    { key: '__untagged', name: '未打标', tint: 'var(--dsw-alias-label-tertiary,#888)', icon: '', active: f.untagged === true,
+                      run: () => setFilter({ ids: [], mode: 'any', untagged: true }) },
                   ];
                   for (const tag of state.tags) {
-                    const on = oneOn(tag.id);
-                    rows.push(item(tag.id, tone(tag.color), tag.name, on, () => setFilter(
-                      on ? { ids: [], mode: 'any', untagged: false } : { ids: [tag.id], mode: 'any', untagged: false }),
-                      tag.icon || ''));
+                    const active = oneOn(tag.id);
+                    entries.push({
+                      key: tag.id, name: tag.name, tint: tone(tag.color), icon: tag.icon || '', active,
+                      run: () => setFilter(active ? { ids: [], mode: 'any', untagged: false } : { ids: [tag.id], mode: 'any', untagged: false }),
+                    });
                   }
+                  const glyph = entry => entry.icon
+                    ? h('span', { className: 'yxsl-railicon', style: { color: entry.tint } }, entry.icon)
+                    : h('span', { className: 'yxsl-raildot', style: { '--tag': entry.tint } });
+                  const railRows = entries.map(entry => h('button', {
+                    key: 'r:' + entry.key, type: 'button', title: entry.name, 'aria-pressed': entry.active,
+                    className: 'yxsl-railitem' + (entry.active ? ' is-on' : ''), style: { '--tag': entry.tint }, onClick: entry.run,
+                  }, glyph(entry)));
+                  const flyRows = entries.map(entry => h('button', {
+                    key: 'f:' + entry.key, type: 'button', 'aria-pressed': entry.active,
+                    className: 'yxsl-railflyitem' + (entry.active ? ' is-on' : ''), style: { '--tag': entry.tint }, onClick: entry.run,
+                  }, glyph(entry),
+                  h('span', { className: 'yxsl-railflyname' }, entry.name),
+                  entry.key.startsWith('__') ? null : h('span', { className: 'yxsl-railcount' }, String(counts.get(entry.key) || 0))));
                   return h('nav', { className: 'yxsl yxsl-rail', 'aria-label': '标签页签' },
-                    h('div', { className: 'yxsl-railscroll' }, ...rows));
+                    h('div', { className: 'yxsl-railscroll' }, ...railRows),
+                    h('div', { className: 'yxsl-railflyout', role: 'group', 'aria-label': '标签预览' }, ...flyRows));
                 }
                 // 页签条自己出错时只吞掉自己，绝不连累原生会话列表。
                 class RailBoundary extends React.Component {
