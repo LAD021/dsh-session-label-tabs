@@ -32,6 +32,50 @@ DSH 会话标签**页签**：在侧栏会话列表上方按标签分页签，点
 dsh plugin --profile desktop add "link:<本仓库路径>"
 ```
 
+## 让 AI / 脚本改样式：`labels.config.json`
+
+标签的**排序、颜色、图标**不必点界面。改这个文件即可（与数据库同目录）：
+
+```
+%USERPROFILE%\.dsh\session-labels\labels.config.json
+```
+
+```json
+{
+  "order": ["实验主线", "小任务", "等待中", "指挥使", "运行中"],
+  "style": {
+    "实验主线": { "color": "#AF52DE", "icon": "🧪" },
+    "小任务":   { "color": "#34C759", "icon": "•" },
+    "等待中":   { "color": "#E5CECD", "icon": "⏳" },
+    "指挥使":   { "color": "#DC2626", "icon": "⚑" }
+  },
+  "appearance": "tint"
+}
+```
+
+- `order`：按**标签名**决定左右页签的先后；没列到的标签保持原相对顺序排在后面。
+- `style`：按标签名设 `color`（`#RRGGBB`）与 `icon`（任意 1–8 个可见字符，emoji 最好用）。
+  `icon` 为空字符串则回到彩色圆点。
+- `appearance`：`tint`（标题着色）或 `marks`（标签符号），可不写。
+- 保存后约 **1.5 秒**由 Host 的文件监听自动应用，不需要重启、不需要开界面。
+- 文件内容会被算指纹记进库：**同一个内容只应用一次**，所以你之后在界面里手动改过的样式不会被反复覆盖；改文件内容才会再次生效。
+- 文件不存在时会自动生成一份与当前状态一致的种子配置。
+
+## HTTP API
+
+标签服务器在 `/youxia-session-labels/api`（仅 owner 可调，JSON）：
+
+| 方法 | 说明 |
+|---|---|
+| `GET` | 读全量状态（标签、关联、显示方式） |
+| `POST {op:"create", name, color, icon?, sessionId?}` | 新建标签 |
+| `POST {op:"update", id, name, color, expected?}` | 改名 / 改色（`expected` 防并发覆盖） |
+| `POST {op:"style", id?|name?, color?, icon?}` | 只改样式，不动关联 |
+| `POST {op:"reorder", ids:[...]}` | 整条重排 |
+| `POST {op:"assign", id, sessionId, enabled}` | 打标 / 取消 |
+| `POST {op:"remove", id}` | 删标签及关联 |
+| `POST {op:"appearance", value:"tint"|"marks"}` | 显示方式 |
+
 ## 兼容
 
 - 目标 DSH ≥ 0.2.2-rc.1，Node ≥ 24.9。

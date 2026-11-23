@@ -72,11 +72,13 @@ window.__ModuleLoader__.load({
 .yxsl-row-action{flex:none;display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;margin:-4px;border:0;border-radius:var(--dsw-radius-xs);padding:0;background:transparent;cursor:pointer;color:var(--dsw-alias-label-tertiary)}.yxsl-row-action:focus-visible{outline-offset:-2px}@media (hover:hover){.yxsl-row-action:hover{color:var(--dsw-alias-label-primary)}}
 .yxsl-empty{padding:18px 0;text-align:center;color:var(--dsw-alias-label-tertiary,#888)}
 .yxsl-shell{display:flex;align-items:stretch;flex:1 1 auto;width:100%;height:100%;min-width:0;min-height:0;overflow:hidden}
-.yxsl-rail{flex:0 0 46px;width:46px;overflow:hidden;border-right:1px solid var(--dsw-alias-border-l1,#8883);display:flex;background:var(--dsw-alias-bg-layer-2,transparent);transition:flex-basis .12s ease,width .12s ease}
-.yxsl-rail:hover{flex:0 0 172px;width:172px}
-.yxsl-railscroll{display:flex;flex-direction:column;gap:2px;padding:6px 5px;overflow-y:auto;overflow-x:hidden;width:100%}
-.yxsl-railitem{display:flex;align-items:center;gap:8px;height:26px;padding:0 6px;border:0;border-radius:6px;background:transparent;color:inherit;font-size:12px;white-space:nowrap;text-align:left;flex:none;box-sizing:border-box;width:100%}
-.yxsl-rail:not(:hover) .yxsl-railitem{justify-content:center;padding:0}
+.yxsl-rail{flex:0 0 var(--yxsl-rail-w,26px);width:var(--yxsl-rail-w,26px);overflow:hidden;display:flex;background:transparent;transition:flex-basis .12s ease,width .12s ease}
+.yxsl-rail:hover{flex:0 0 176px;width:176px;background:var(--dsw-specific-menu,var(--dsw-alias-bg-layer-2,#fff));box-shadow:0 0 0 .5px var(--dsw-alias-border-l1,#8883),6px 0 18px #0002;z-index:3}
+.yxsl-railscroll{display:flex;flex-direction:column;gap:2px;padding:6px 0;overflow-y:auto;overflow-x:hidden;width:100%;align-items:center}
+.yxsl-rail:hover .yxsl-railscroll{padding:6px 5px;align-items:stretch}
+.yxsl-railitem{display:flex;align-items:center;gap:8px;height:24px;padding:0 6px;border:0;border-radius:6px;background:transparent;color:inherit;font-size:12px;white-space:nowrap;text-align:left;flex:none;box-sizing:border-box;width:100%}
+.yxsl-rail:not(:hover) .yxsl-railitem{justify-content:center;padding:0;gap:0;width:22px;margin:0 auto}
+.yxsl-railicon{flex:0 0 16px;width:16px;text-align:center;font-size:13px;line-height:1;overflow:hidden}
 .yxsl-railitem:hover{background:color-mix(in srgb,currentColor 8%,transparent)}
 .yxsl-railitem.is-on{background:color-mix(in srgb,var(--tag,currentColor) 18%,transparent);box-shadow:inset 2px 0 0 var(--tag,currentColor)}
 .yxsl-raildot{flex:0 0 10px;width:10px;height:10px;border-radius:50%;background:var(--tag,currentColor);box-shadow:inset 0 0 0 1px #0002}
@@ -374,10 +376,13 @@ window.__ModuleLoader__.load({
                   const state = useSource(data), f = useSource(filter);
                   const allOn = !f.untagged && f.ids.length === 0;
                   const oneOn = id => !f.untagged && f.ids.length === 1 && f.ids[0] === id;
-                  const item = (key, tagStyle, label, on, onClick) => h('button', {
+                  const item = (key, tagStyle, label, on, onClick, glyph) => h('button', {
                     key, type: 'button', title: label, 'aria-pressed': on,
                     className: 'yxsl-railitem' + (on ? ' is-on' : ''), style: { '--tag': tagStyle }, onClick,
-                  }, h('span', { className: 'yxsl-raildot' }), h('span', { className: 'yxsl-railname' }, label));
+                  }, glyph
+                    ? h('span', { className: 'yxsl-railicon', style: { color: tagStyle } }, glyph)
+                    : h('span', { className: 'yxsl-raildot' }),
+                  h('span', { className: 'yxsl-railname' }, label));
                   const rows = [
                     item('__all', 'var(--dsw-alias-label-primary,currentColor)', '全部', allOn,
                       () => setFilter({ ids: [], mode: 'any', untagged: false })),
@@ -387,7 +392,8 @@ window.__ModuleLoader__.load({
                   for (const tag of state.tags) {
                     const on = oneOn(tag.id);
                     rows.push(item(tag.id, tone(tag.color), tag.name, on, () => setFilter(
-                      on ? { ids: [], mode: 'any', untagged: false } : { ids: [tag.id], mode: 'any', untagged: false })));
+                      on ? { ids: [], mode: 'any', untagged: false } : { ids: [tag.id], mode: 'any', untagged: false }),
+                      tag.icon || ''));
                   }
                   return h('nav', { className: 'yxsl yxsl-rail', 'aria-label': '标签页签' },
                     h('div', { className: 'yxsl-railscroll' }, ...rows));
