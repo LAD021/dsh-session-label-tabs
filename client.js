@@ -71,6 +71,19 @@ window.__ModuleLoader__.load({
 .yxsl-marks{display:inline-flex;gap:3px;align-items:center;flex:none}.yxsl-title-color{color:var(--yxsl-color)!important}
 .yxsl-row-action{flex:none;display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;margin:-4px;border:0;border-radius:var(--dsw-radius-xs);padding:0;background:transparent;cursor:pointer;color:var(--dsw-alias-label-tertiary)}.yxsl-row-action:focus-visible{outline-offset:-2px}@media (hover:hover){.yxsl-row-action:hover{color:var(--dsw-alias-label-primary)}}
 .yxsl-empty{padding:18px 0;text-align:center;color:var(--dsw-alias-label-tertiary,#888)}
+.yxsl-shell{display:flex;align-items:stretch;height:100%;min-width:0}
+.yxsl-rail{flex:0 0 46px;width:46px;overflow:hidden;border-right:1px solid var(--dsw-alias-border-l1,#8883);display:flex;background:var(--dsw-alias-bg-layer-2,transparent);transition:flex-basis .12s ease,width .12s ease}
+.yxsl-rail:hover{flex:0 0 172px;width:172px}
+.yxsl-railscroll{display:flex;flex-direction:column;gap:2px;padding:6px 5px;overflow-y:auto;overflow-x:hidden;width:100%}
+.yxsl-railitem{display:flex;align-items:center;gap:8px;height:26px;padding:0 6px;border:0;border-radius:6px;background:transparent;color:inherit;font-size:12px;white-space:nowrap;text-align:left;flex:none;box-sizing:border-box;width:100%}
+.yxsl-rail:not(:hover) .yxsl-railitem{justify-content:center;padding:0}
+.yxsl-railitem:hover{background:color-mix(in srgb,currentColor 8%,transparent)}
+.yxsl-railitem.is-on{background:color-mix(in srgb,var(--tag,currentColor) 18%,transparent);box-shadow:inset 2px 0 0 var(--tag,currentColor)}
+.yxsl-raildot{flex:0 0 10px;width:10px;height:10px;border-radius:50%;background:var(--tag,currentColor);box-shadow:inset 0 0 0 1px #0002}
+.yxsl-railname{opacity:0;transition:opacity .1s ease;overflow:hidden;text-overflow:ellipsis}
+.yxsl-rail:hover .yxsl-railname{opacity:1}
+.yxsl-railcount{margin-left:auto;font-size:11px;opacity:.55}
+.yxsl-shellbody{flex:1 1 auto;min-width:0;display:flex;flex-direction:column;overflow:hidden}
 `;
     return {
       // Exposed pure helpers permit regression tests without a browser or private APIs.
@@ -355,6 +368,30 @@ window.__ModuleLoader__.load({
               for (const entry of ctx.slots.entries('sidebar.workspaces')) {
                 if (saved.has(entry) || typeof entry.component !== 'function' || !entry.children?.['sidebar.session.row.trailing']) continue;
                 const Original = entry.component;
+                // 左侧页签条：标签再多也只是一列，竖着滚，不占横向空间。
+                // 收起时只有彩色圆点（46px），鼠标移上去展开成 172px 显示名字。
+                function TagRail() {
+                  const state = useSource(data), f = useSource(filter);
+                  const allOn = !f.untagged && f.ids.length === 0;
+                  const oneOn = id => !f.untagged && f.ids.length === 1 && f.ids[0] === id;
+                  const item = (key, tagStyle, label, on, onClick) => h('button', {
+                    key, type: 'button', title: label, 'aria-pressed': on,
+                    className: 'yxsl-railitem' + (on ? ' is-on' : ''), style: { '--tag': tagStyle }, onClick,
+                  }, h('span', { className: 'yxsl-raildot' }), h('span', { className: 'yxsl-railname' }, label));
+                  const rows = [
+                    item('__all', 'var(--dsw-alias-label-primary,currentColor)', '全部', allOn,
+                      () => setFilter({ ids: [], mode: 'any', untagged: false })),
+                    item('__untagged', 'var(--dsw-alias-label-tertiary,#888)', '未打标', f.untagged === true,
+                      () => setFilter({ ids: [], mode: 'any', untagged: true })),
+                  ];
+                  for (const tag of state.tags) {
+                    const on = oneOn(tag.id);
+                    rows.push(item(tag.id, tone(tag.color), tag.name, on, () => setFilter(
+                      on ? { ids: [], mode: 'any', untagged: false } : { ids: [tag.id], mode: 'any', untagged: false })));
+                  }
+                  return h('nav', { className: 'yxsl yxsl-rail', 'aria-label': '标签页签' },
+                    h('div', { className: 'yxsl-railscroll' }, ...rows));
+                }
                 function Browser(props) {
                   const state = useSource(data), f = useSource(filter);
                   const useFilteredSessions = React.useCallback((selector = value => value) => {
@@ -368,8 +405,11 @@ window.__ModuleLoader__.load({
                   const searchSessions = React.useCallback(async (...args) =>
                     filterSearch(await props.searchSessions(...args), state, f), [props.searchSessions, state, f]);
                   React.useEffect(() => { updateUI({ adapter: typeof props.useSessions === 'function' }); }, [props.useSessions]);
-                  return h(Original, { ...props, actions, searchSessions,
-                    ...(typeof props.useSessions === 'function' ? { useSessions: useFilteredSessions } : {}) });
+                  return h('div', { className: 'yxsl-shell' },
+                    h(TagRail),
+                    h('div', { className: 'yxsl-shellbody' },
+                      h(Original, { ...props, actions, searchSessions,
+                        ...(typeof props.useSessions === 'function' ? { useSessions: useFilteredSessions } : {}) })));
                 }
                 saved.set(entry, { Original, Browser });
                 entry.component = Browser;
