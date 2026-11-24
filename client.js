@@ -397,6 +397,11 @@ window.__ModuleLoader__.load({
         // useSessions input BEFORE grouping/watermarks; never mutate the Host list.
         // Only this entry is touched, and unloading restores its previous component.
         ctx.slots.inject('sidebar.workspaces', () => {
+          // HOTFIX 2026-11-25 (dsh 0.2.2-rc.5):
+          // 这段替换宿主 WorkspaceBrowser 的 component，并把 props.useSessions 换成
+          // useFilteredSessions（回调里再调 useSessions + useMemo）。在该宿主版本上
+          // 原生会话列表会整个渲染成「暂无会话」，所以先停用；标签打标/着色/右键菜单不受影响。
+          if (!window.__YXSL_LIST_ADAPTER__) return () => {};
           const saved = new Map();
           let busy = false;
           function bump() {
