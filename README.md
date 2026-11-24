@@ -82,6 +82,10 @@ dsh plugin --profile desktop add "link:<本仓库路径>"
 | `POST {op:"remove", id}` | 删标签及关联 |
 | `POST {op:"appearance", value:"tint"|"marks"}` | 显示方式 |
 
+## 标签色板
+
+标签颜色统一从 [`palette.md`](./palette.md) 的七个槽位里挑（人民币色系：红 / 棕金 / 橄榄 / 绿 / 蓝 / 紫 + 中性灰），不要随手引入新色相。
+
 ## 会话口径（角标与按标签视图统计什么）
 
 一个会话被算进角标 / 出现在按标签的视图里，必须**同时**满足：

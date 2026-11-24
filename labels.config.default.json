@@ -1,32 +1,27 @@
 {
-  "$comment": "默认配置模板。插件首次运行会把这份复制成 %USERPROFILE%\\.dsh\\session-labels\\labels.config.json；之后改那份即可（约 1.5 秒生效）。order 按标签名决定页签先后；style 按标签名设 color(#RRGGBB) 与 icon(1-8 个可见字符，emoji 可用)；appearance 为 tint(标题着色) 或 marks(标签符号)。",
+  "$comment": "人民币色系七槽位（见 palette.md）：红#EB5E6C / 棕金#CB975C / 橄榄#A8B26A / 绿#4CB87A / 蓝#5599DF / 紫#B383D8 / 灰#A8ADB2。新增标签只从这七个里挑。改本文件约 1.5 秒生效。",
   "order": [
-    "实验主线",
-    "小任务",
     "等待中",
-    "指挥使",
-    "运行中"
+    "运维",
+    "小任务",
+    "实验主线"
   ],
   "style": {
-    "实验主线": {
-      "color": "#AF52DE",
-      "icon": "🧪"
+    "等待中": {
+      "color": "#A8ADB2",
+      "icon": "◷"
+    },
+    "运维": {
+      "color": "#5599DF",
+      "icon": "🖥"
     },
     "小任务": {
-      "color": "#34C759",
-      "icon": "•"
+      "color": "#4CB87A",
+      "icon": "✅"
     },
-    "等待中": {
-      "color": "#E5CECD",
-      "icon": "⏳"
-    },
-    "指挥使": {
-      "color": "#DC2626",
-      "icon": "⚑"
-    },
-    "运行中": {
-      "color": "#899BA4",
-      "icon": "▶"
+    "实验主线": {
+      "color": "#EB5E6C",
+      "icon": "✴"
     }
   },
   "appearance": "tint"
