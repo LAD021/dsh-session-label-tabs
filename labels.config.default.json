@@ -1,5 +1,5 @@
 {
-  "$comment": "人民币色系七槽位（见 palette.md）：红#EB5E6C / 棕金#CB975C / 橄榄#A8B26A / 绿#4CB87A / 蓝#5599DF / 紫#B383D8 / 灰#A8ADB2。新增标签只从这七个里挑。改本文件约 1.5 秒生效。",
+  "$comment": "Tailwind 400 色系（见 palette.md）：每个标签占一个色相槽位，新增标签从还没用过的槽位里挑。改本文件约 1.5 秒生效：order 决定页签先后，style 按标签名设置 color 与 icon，appearance 为 tint 或 marks。",
   "order": [
     "等待中",
     "运维",
@@ -8,19 +8,19 @@
   ],
   "style": {
     "等待中": {
-      "color": "#A8ADB2",
+      "color": "#94A3B8",
       "icon": "◷"
     },
     "运维": {
-      "color": "#5599DF",
+      "color": "#60A5FA",
       "icon": "🖥"
     },
     "小任务": {
-      "color": "#4CB87A",
+      "color": "#4ADE80",
       "icon": "✅"
     },
     "实验主线": {
-      "color": "#EB5E6C",
+      "color": "#F87171",
       "icon": "✴"
     }
   },
