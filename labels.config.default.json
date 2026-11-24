@@ -1,32 +1,67 @@
 {
-  "$comment": "默认配置模板。插件首次运行会把这份复制成 %USERPROFILE%\\.dsh\\session-labels\\labels.config.json；之后改那份即可（约 1.5 秒生效）。order 按标签名决定页签先后；style 按标签名设 color(#RRGGBB) 与 icon(1-8 个可见字符，emoji 可用)；appearance 为 tint(标题着色) 或 marks(标签符号)。",
+  "$comment": "改这个文件后约 1.5 秒生效：order 决定左右页签的先后（状态轴在前、项目轴在后），style 按标签名设置 color(#RRGGBB) 与 icon(1-8 个可见字符，emoji 可用)，appearance 为 tint(标题着色) 或 marks(标签符号)。",
   "order": [
-    "实验主线",
-    "小任务",
     "等待中",
+    "运行中",
     "指挥使",
-    "运行中"
+    "后仿/SerDes",
+    "电路/版图",
+    "数字/后端",
+    "DSH插件",
+    "Agent协作",
+    "环境/运维",
+    "学习/调研",
+    "实验主线",
+    "小任务"
   ],
   "style": {
-    "实验主线": {
-      "color": "#AF52DE",
-      "icon": "🧪"
-    },
-    "小任务": {
-      "color": "#34C759",
-      "icon": "•"
-    },
     "等待中": {
       "color": "#E5CECD",
       "icon": "⏳"
+    },
+    "运行中": {
+      "color": "#899BA4",
+      "icon": "▶"
     },
     "指挥使": {
       "color": "#DC2626",
       "icon": "⚑"
     },
-    "运行中": {
-      "color": "#899BA4",
-      "icon": "▶"
+    "后仿/SerDes": {
+      "color": "#AF52DE",
+      "icon": "🧪"
+    },
+    "电路/版图": {
+      "color": "#FF9500",
+      "icon": "🔌"
+    },
+    "数字/后端": {
+      "color": "#32ADE6",
+      "icon": "🧩"
+    },
+    "DSH插件": {
+      "color": "#007AFF",
+      "icon": "🛠"
+    },
+    "Agent协作": {
+      "color": "#34C759",
+      "icon": "🤝"
+    },
+    "环境/运维": {
+      "color": "#6E6E73",
+      "icon": "🖥"
+    },
+    "学习/调研": {
+      "color": "#A2845E",
+      "icon": "📚"
+    },
+    "实验主线": {
+      "color": "#AF52DE",
+      "icon": "🔬"
+    },
+    "小任务": {
+      "color": "#34C759",
+      "icon": "•"
     }
   },
   "appearance": "tint"
