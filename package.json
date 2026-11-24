@@ -19,7 +19,8 @@
     "README.md",
     "LICENSE",
     "test",
-    "labels.config.default.json"
+    "labels.config.default.json",
+    "scripts"
   ],
   "repository": {
     "type": "git",
