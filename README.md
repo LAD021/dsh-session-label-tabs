@@ -90,6 +90,16 @@ node scripts/labels.mjs create 新标签 --color '#34C759' --icon '🏷'
 node scripts/labels.mjs remove 新标签
 ```
 
+### 会话级操作（改标题 / 归档）
+
+标签库之外，同一路由也转发 Host 自己的会话服务：
+
+| op | Body | 走哪个 Host 服务 |
+|---|---|---|
+| `title` | `{op:"title", sessionId, title}` | `ctx.sessionController.rename`（追加 `title` 事件，用户改名会钉住标题） |
+| `archive` | `{op:"archive", sessionId, archived:true\|false}` | `ctx.workspaceController.archiveSession / unarchiveSession` |
+
+CLI：`node scripts/labels.mjs rename <id|this> 新标题`、`... archive <id>`、`... unarchive <id>`。
 ## HTTP API
 
 标签服务器在 `/youxia-session-labels/api`（仅 owner 可调，JSON）：

@@ -62,18 +62,49 @@ async function body(req) {
   try { return JSON.parse(Buffer.concat(chunks).toString('utf8')); }
   catch { throw invalid('JSON 格式错误'); }
 }
+/**
+ * 会话级操作：改标题、归档/取消归档。都不归标签库管，转给 Host 自己的服务。
+ * 缺服务时明确报错，不静默当成标签操作。
+ * @returns 已处理时返回结果对象，不是会话操作时返回 undefined。
+ */
+export async function sessionOp(ctx, command) {
+  if (!command || typeof command !== 'object') return undefined;
+  const sessionId = command.sessionId;
+  if (typeof sessionId !== 'string' || !sessionId) return undefined;
+  if (command.op === 'title') {
+    if (typeof command.title !== 'string') throw invalid('title 须为字符串');
+    const controller = ctx.get('sessionController');
+    if (!controller?.rename) throw invalid('宿主的会话服务不可用，无法改标题', 503);
+    const result = await controller.rename({ sessionId, title: command.title });
+    return { ok: true, sessionId, title: result.title };
+  }
+  if (command.op === 'archive') {
+    if (typeof command.archived !== 'boolean') throw invalid('archived 须为布尔值');
+    const controller = ctx.get('workspaceController');
+    if (!controller) throw invalid('宿主的工作区服务不可用，无法归档', 503);
+    const result = command.archived
+      ? await controller.archiveSession({ sessionId })
+      : await controller.unarchiveSession({ sessionId });
+    return { ok: true, sessionId, archived: command.archived, archivedSessionIds: result?.archivedSessionIds };
+  }
+  return undefined;
+}
+const SESSION_OPS = new Set(['title', 'archive']);
 export function handler(ctx, store) {
   return async (req, res) => {
-    let status = 200, payload;
+    let status = 200, payload, extra;
     try {
       authorize(ctx, req);
+      const command = req.method === 'POST' ? await body(req) : undefined;
       if (req.method === 'GET') payload = store.snapshot();
-      else if (req.method === 'POST') payload = store.mutate(await body(req));
+      else if (req.method === 'POST' && SESSION_OPS.has(command?.op)) extra = await sessionOp(ctx, command);
+      else if (req.method === 'POST') payload = store.mutate(command);
       else throw invalid('不支持此请求方法', 405);
+      if (extra) payload = { ...store.snapshot(), ...extra };
       if (payload && !payload.error) payload.sessions = catalog(process.env.DSH_HOME || join(homedir(), '.dsh'), Object.keys(payload.assignments || {}));
     } catch (error) {
       status = error.status ?? 500;
-      payload = { error: status === 500 ? '标签存储读写失败，原数据未被覆盖。请检查磁盘与 Host 日志。' : error.message };
+      payload = { error: status === 500 ? '操作失败，原数据未被覆盖。请检查磁盘与 Host 日志。' : error.message };
       if (status === 500) console.error('[dsh-session-labels]', error);
     }
     res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });

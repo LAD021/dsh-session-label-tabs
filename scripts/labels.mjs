@@ -68,6 +68,18 @@ if (cmd === 'list') {
   if (!name) throw new Error('用法：create <标签名> [--color #RRGGBB] [--icon 🧪]');
   await call('POST', { op: 'create', name, color: color || '#34C759', ...(icon ? { icon } : {}) });
   console.log('已新建标签 ' + name);
+} else if (cmd === 'rename') {
+  // 会话标题由 Host 自己记（append 到会话事件流），插件只做转发。
+  const [target, ...words] = rest;
+  if (!target || words.length === 0) throw new Error('用法：rename <sessionId|this> <新标题>');
+  const r = await call('POST', { op: 'title', sessionId: sid(target), title: words.join(' ') });
+  console.log('已改名：' + r.title);
+} else if (cmd === 'archive' || cmd === 'unarchive') {
+  const [target] = rest;
+  if (!target) throw new Error('用法：' + cmd + ' <sessionId|this>');
+  const archived = cmd === 'archive';
+  const r = await call('POST', { op: 'archive', sessionId: sid(target), archived });
+  console.log((archived ? '已归档 ' : '已取消归档 ') + sid(target) + '（当前归档总数 ' + (r.archivedSessionIds?.length ?? '?') + '）');
 } else if (cmd === 'remove') {
   const [name] = rest;
   if (!name) throw new Error('用法：remove <标签名>');
@@ -75,5 +87,5 @@ if (cmd === 'list') {
   await call('POST', { op: 'remove', id: byName(state, name).id });
   console.log('已删除标签 ' + name);
 } else {
-  console.log('用法：list | tag <sessionId|this> <标签名...> | untag <sessionId|this> <标签名...> | create <名> [--color] [--icon] | remove <名>');
+  console.log('用法：list | tag <sessionId|this> <标签名...> | untag <sessionId|this> <标签名...> | create <名> [--color] [--icon] | remove <名> | rename <sessionId|this> <新标题> | archive <sessionId|this> | unarchive <sessionId|this>');
 }
