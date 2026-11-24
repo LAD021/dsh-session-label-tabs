@@ -48,20 +48,21 @@ test('applyConfig 按默认配置改顺序、颜色、图标，并记下指纹',
   const file = join(dir2, 'labels.config.json');
   await writeFile(file, await readFile(join(root, 'labels.config.default.json'), 'utf8'), 'utf8');
 
+  const config = JSON.parse(await readFile(join(root, 'labels.config.default.json'), 'utf8'));
   const applied = applyConfig(store, file);
   assert.equal(applied, true, '首次应用应返回 true');
   const state = store.read();
   // 期望值从默认配置推出来，改色板/顺序时不需要再改测试。
-  const config = JSON.parse(await readFile(join(root, 'labels.config.default.json'), 'utf8'));
-  const known = ['等待中', '小任务', '实验主线'];
+  const present = new Set(state.tags.map(tag => tag.name));
   const expected = [
-    ...config.order.filter(name => known.includes(name)),
-    ...known.filter(name => !config.order.includes(name)),
+    ...config.order.filter(name => present.has(name)),
+    ...['等待中', '小任务', '实验主线'].filter(name => !config.order.includes(name)),
   ];
   assert.deepEqual(state.tags.map(tag => tag.name), expected, '顺序应按 order 重排，未列出的留在后面');
-  for (const name of known) {
-    const icon = config.style[name]?.icon;
-    if (icon) assert.equal(state.tags.find(tag => tag.name === name).icon, icon, name + ' 的图标应来自默认配置');
+  for (const tag of state.tags) {
+    const want = config.style?.[tag.name];
+    if (want?.icon !== undefined) assert.equal(tag.icon, want.icon, tag.name + ' 的图标应来自默认配置');
+    if (want?.color) assert.equal(tag.color, want.color.toUpperCase(), tag.name + ' 的颜色应来自默认配置');
   }
   assert.ok(state.config?.hash, '应记下配置指纹');
 });

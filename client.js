@@ -73,7 +73,7 @@ window.__ModuleLoader__.load({
 .yxsl-empty{padding:18px 0;text-align:center;color:var(--dsw-alias-label-tertiary,#888)}
 .yxsl-shell{display:flex;align-items:stretch;flex:1 1 auto;width:100%;height:100%;min-width:0;min-height:0}
 .yxsl-rail{position:relative;flex:0 0 26px;width:26px;display:flex;align-items:stretch;background:transparent;z-index:6;transition:flex-basis .12s ease,width .12s ease}
-.yxsl-rail:hover{flex:0 0 176px;width:176px}
+.yxsl-rail:hover{flex:0 0 150px;width:150px}
 .yxsl-railscroll{flex:0 0 26px;width:26px;display:flex;flex-direction:column;gap:2px;padding:6px 2px;overflow-y:auto;overflow-x:hidden;align-items:center;scrollbar-width:none}
 .yxsl-railscroll::-webkit-scrollbar{width:0;height:0}
 .yxsl-railitem{display:flex;align-items:center;justify-content:center;width:22px;height:24px;padding:0;border:0;border-radius:6px;background:transparent;color:inherit;flex:none;box-sizing:border-box}
@@ -81,9 +81,9 @@ window.__ModuleLoader__.load({
 .yxsl-railitem.is-on{background:color-mix(in srgb,var(--tag,currentColor) 20%,transparent);box-shadow:inset 2px 0 0 var(--tag,currentColor)}
 .yxsl-railicon{font-size:13px;line-height:1;width:16px;text-align:center;overflow:hidden}
 .yxsl-raildot{width:10px;height:10px;border-radius:50%;background:var(--tag,currentColor);box-shadow:inset 0 0 0 1px #0002}
-.yxsl-railflyout{flex:0 0 150px;width:150px;display:none;flex-direction:column;gap:1px;padding:6px 6px 6px 2px;overflow-y:auto;overflow-x:hidden;max-height:100%}
+.yxsl-railflyout{flex:0 0 124px;width:124px;display:none;flex-direction:column;gap:2px;padding:6px 4px 6px 2px;overflow-y:auto;overflow-x:hidden;max-height:100%}
 .yxsl-rail:hover .yxsl-railflyout{display:flex}
-.yxsl-railflyitem{display:flex;align-items:center;gap:8px;height:26px;padding:0 8px;border:0;border-radius:6px;background:transparent;color:inherit;font:inherit;font-size:12px;white-space:nowrap;text-align:left;width:100%;flex:none;cursor:pointer;box-sizing:border-box}
+.yxsl-railflyitem{display:flex;align-items:center;gap:8px;height:24px;padding:0 6px;border:0;border-radius:6px;background:transparent;color:inherit;font:inherit;font-size:12px;white-space:nowrap;text-align:left;width:100%;flex:none;cursor:pointer;box-sizing:border-box}
 .yxsl-railflyitem:hover{background:color-mix(in srgb,currentColor 8%,transparent)}
 .yxsl-railflyitem.is-on{background:color-mix(in srgb,var(--tag,currentColor) 16%,transparent)}
 .yxsl-railflyname{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis}
@@ -436,7 +436,7 @@ window.__ModuleLoader__.load({
                     className: 'yxsl-railflyitem' + (entry.active ? ' is-on' : ''), style: { '--tag': entry.tint },
                     onMouseEnter: () => hover.set(previewOf(entry.key)),
                     onClick: () => { hover.set(null); commit(entry); },
-                  }, glyph(entry),
+                  },
                   h('span', { className: 'yxsl-railflyname' }, entry.name),
                   h('span', { className: 'yxsl-railcount', title: '未归档、有标题的会话数' }, String(counts.get(entry.key) || 0))));
                   return h('nav', { className: 'yxsl yxsl-rail', 'aria-label': '标签页签', onMouseLeave: () => hover.set(null) },
