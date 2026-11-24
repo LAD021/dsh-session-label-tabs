@@ -24,6 +24,14 @@ window.__ModuleLoader__.load({
       return { ...snapshot, ids, byId: Object.fromEntries(ids.map(id => [id, snapshot.byId[id]])) };
     }
     const filterActive = f => f.untagged || f.ids.length > 0;
+    // 新会话自动跟随当前标签：只有单标签筛选才有唯一目标；多选 / 未打标 / 全部不跟。
+    const followTarget = filter => (!filter.untagged && filter.ids.length === 1) ? filter.ids[0] : null;
+    // 比对「上一轮见过的 id」，返回这一轮新出现的会话 id。
+    function freshSessions(seen, ids) {
+      // 不写 instanceof Set：客户端和测试跑在不同 realm，跨域 Set 认不出来。
+      if (!Array.isArray(ids) || typeof seen?.has !== 'function') return [];
+      return ids.filter(id => !seen.has(id));
+    }
     function protectOrder(actions, f) {
       return !filterActive(f) ? actions : { ...actions, syncSessionOrders() {}, setSessionOrder() {} };
     }
@@ -92,7 +100,7 @@ window.__ModuleLoader__.load({
 `;
     return {
       // Exposed pure helpers permit regression tests without a browser or private APIs.
-      matches, filterSnapshot, protectOrder, filterSearch, sessionRows,
+      matches, filterSnapshot, protectOrder, filterSearch, sessionRows, followTarget, freshSessions,
       inject: ['slots', 'contextMenus', 'uiWorkspace'],
       apply(ctx) {
         let alive = true, reading, requestSerial = 0, timer;
@@ -101,6 +109,8 @@ window.__ModuleLoader__.load({
         const filter = source({ ids: [], mode: 'any', untagged: false });
         // 悬停时临时套用的筛选：只影响渲染，不写 sessionStorage、不算用户的选择。
         const hover = source(null);
+        // 新会话自动沿用到当前标签：默认开，用户可在设置里关。
+        const follow = source(true);
         const updateUI = patch => {
           const previous = ui.getSnapshot();
           if (Object.keys(patch).some(key => previous[key] !== patch[key])) ui.set({ ...previous, ...patch });
@@ -122,10 +132,19 @@ window.__ModuleLoader__.load({
           }
           return null;
         }
+        function readFollow() {
+          try { const raw = window.localStorage.getItem(NS + ':follow'); return raw === null ? true : raw === '1'; }
+          catch { return true; }
+        }
+        function setFollow(value) {
+          follow.set(value);
+          try { window.localStorage.setItem(NS + ':follow', value ? '1' : '0'); } catch { /* private browsing */ }
+        }
         function setFilter(next) {
           filter.set(next);
           try { window.localStorage.setItem(NS + ':filter', JSON.stringify(next)); } catch { /* private browsing */ }
         }
+        follow.set(readFollow());
         try {
           const saved = readSaved();
           if (Array.isArray(saved?.ids) && saved.ids.every(id => typeof id === 'string') && ['any', 'all'].includes(saved.mode)) filter.set({ ids: saved.ids, mode: saved.mode, untagged: saved.untagged === true });
@@ -218,7 +237,7 @@ window.__ModuleLoader__.load({
           } catch (error) { ctx.contextMenus.notify(`无法打开会话：${error.message || error}`, false); }
         }
         function Settings({ close }) {
-          const state = useSource(data), status = useSource(ui);
+          const state = useSource(data), status = useSource(ui), following = useSource(follow);
           React.useEffect(() => () => updateUI({ expanded: [] }), []);
           const appearance = state.appearance === 'marks' ? 'marks' : 'tint';
           const catalog = useSource(sessions);
@@ -238,6 +257,12 @@ window.__ModuleLoader__.load({
               h('p', { className: 'yxsl-muted' }, appearance === 'marks'
                 ? '只显示标签符号，不改变标题颜色。'
                 : '标题使用第一个标签的颜色。还有其他标签时，用标签符号显示。')),
+            h('div', { className: 'yxsl-field' },
+              h('label', { className: 'yxsl-fieldhead' }, h('span', { className: 'yxsl-label' }, '新会话自动跟随标签'),
+                h('input', { type: 'checkbox', checked: following, onChange: event => setFollow(event.target.checked) })),
+              h('p', { className: 'yxsl-muted' }, following
+                ? '停在某个标签下新建会话时，自动给它打上这个标签（只对单标签筛选生效）。'
+                : '关闭：新建会话不会自动打标。')),
             h('div', { className: 'yxsl-card' }, status.loading ? '读取中…' : !state.tags.length ? h('div', { className: 'yxsl-empty' }, '还没有标签，先创建一个吧。') :
               state.tags.map((tag, index) => {
                 const rows = sessionRows(state.assignments, tag.id, catalog.items, catalog.archived);
@@ -458,6 +483,25 @@ window.__ModuleLoader__.load({
                   // 按标签看的时候不掺已归档的会话：归档的只在"全部"里由原生逻辑处理。
                   const catalog = useSource(sessions);
                   const archived = React.useMemo(() => new Set(catalog.archived || []), [catalog.archived]);
+                  // 新会话自动跟随标签：只认「单标签筛选 + 开关打开」。
+                  const following = useSource(follow);
+                  const seenIds = React.useRef(null);
+                  const rawSnapshot = typeof props.useSessions === 'function' ? props.useSessions(value => value) : null;
+                  React.useEffect(() => {
+                    if (!rawSnapshot || !Array.isArray(rawSnapshot.ids)) return;
+                    if (seenIds.current === null) { seenIds.current = new Set(rawSnapshot.ids); return; }
+                    const fresh = freshSessions(seenIds.current, rawSnapshot.ids);
+                    for (const id of rawSnapshot.ids) seenIds.current.add(id);
+                    if (!fresh.length || !following) return;
+                    const target = followTarget(f);
+                    if (!target) return;
+                    const tag = state.tags.find(item => item.id === target);
+                    if (!tag) return;
+                    for (const id of fresh) {
+                      mutate({ op: 'assign', id: target, sessionId: id, enabled: true })
+                        .then(ok => { if (ok) ctx.contextMenus.notify('新会话已自动打上「' + tag.name + '」'); });
+                    }
+                  }, [rawSnapshot, following, f, state.tags]);
                   const useFilteredSessions = React.useCallback((selector = value => value) => {
                     const original = props.useSessions(value => value);
                     const narrowed = React.useMemo(() => {

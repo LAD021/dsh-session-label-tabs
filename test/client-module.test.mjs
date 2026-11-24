@@ -69,3 +69,21 @@ test('模块 id 与 package.json name 一致', async () => {
   const pkg = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'));
   assert.match(pkg.name, /^dsh-/);
 });
+test('followTarget 只认单标签筛选', async () => {
+  const module = await load();
+  assert.equal(module.followTarget({ ids: ['a'], mode: 'any', untagged: false }), 'a');
+  assert.equal(module.followTarget({ ids: [], mode: 'any', untagged: false }), null, '全部视图不跟');
+  assert.equal(module.followTarget({ ids: [], mode: 'any', untagged: true }), null, '未打标视图不跟');
+  assert.equal(module.followTarget({ ids: ['a', 'b'], mode: 'any', untagged: false }), null, '多标签不跟');
+});
+
+test('freshSessions 只返回比上一轮新出现的 id', async () => {
+  const module = await load();
+  // vm 沙箱里造出来的数组原型不同，先摊平到本域再比较。
+  const fresh = (seen, ids) => [...module.freshSessions(seen, ids)];
+  assert.deepEqual(fresh(new Set(['a', 'b']), ['a', 'b']), []);
+  assert.deepEqual(fresh(new Set(['a', 'b']), ['a', 'b', 'c']), ['c']);
+  assert.deepEqual(fresh(new Set(), ['x']), ['x']);
+  assert.deepEqual(fresh(null, ['x']), [], '没有基准集合时不瞎标');
+  assert.deepEqual(fresh(new Set(['a']), undefined), []);
+});

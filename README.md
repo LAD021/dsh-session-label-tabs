@@ -100,6 +100,16 @@ node scripts/labels.mjs remove 新标签
 | `archive` | `{op:"archive", sessionId, archived:true\|false}` | `ctx.workspaceController.archiveSession / unarchiveSession` |
 
 CLI：`node scripts/labels.mjs rename <id|this> 新标题`、`... archive <id>`、`... unarchive <id>`。
+## 新会话自动跟随标签
+
+停在**某一个标签**下新建会话时，自动把该标签打到新会话上（默认开启，设置页可关）。
+
+- 只对单标签筛选生效：全部 / 未打标 / 多标签都不跟。
+- 判定方式是「侧栏会话列表里出现了之前没见过的 id」，所以：
+  - 空会话（没发第一条消息）不会立刻进列表，实际多在第一条消息落地时打标；
+  - 同时段在别处新建的会话也可能被带上标签——介意就把开关关掉。
+- 开关存在 `localStorage` 的 `youxia-session-labels:follow`。
+
 ## HTTP API
 
 标签服务器在 `/youxia-session-labels/api`（仅 owner 可调，JSON）：
