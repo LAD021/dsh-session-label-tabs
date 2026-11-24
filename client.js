@@ -400,12 +400,13 @@ window.__ModuleLoader__.load({
                     : key === '__untagged'
                       ? { ids: [], mode: 'any', untagged: true }
                       : { ids: [key], mode: 'any', untagged: false };
-                  // 计数只算没归档的会话：跟列表里实际看得到的一致。
+                  // 只用宿主按口径算出来的 visible 集合：绑定工作区 + 未归档 + 非子智能体 + 有标题。
+                  const visible = React.useMemo(() => new Set(catalog.visible || []), [catalog.visible]);
                   const counts = React.useMemo(() => {
                     const map = new Map();
                     let tagged = 0;
                     for (const [sessionId, ids] of Object.entries(state.assignments || {})) {
-                      if (archived.has(sessionId) || !ids.length) continue;
+                      if (!visible.has(sessionId) || !ids.length) continue;
                       tagged++;
                       for (const id of ids) map.set(id, (map.get(id) || 0) + 1);
                     }
@@ -413,7 +414,7 @@ window.__ModuleLoader__.load({
                     map.set('__all', total);
                     map.set('__untagged', Math.max(0, total - tagged));
                     return map;
-                  }, [state.assignments, archived, catalog.total]);
+                  }, [state.assignments, visible, catalog.total]);
                   const entries = [
                     { key: '__all', name: '全部', tint: 'var(--dsw-alias-label-primary,currentColor)', icon: '', active: allOn },
                     { key: '__untagged', name: '未打标', tint: 'var(--dsw-alias-label-tertiary,#888)', icon: '', active: f.untagged === true },

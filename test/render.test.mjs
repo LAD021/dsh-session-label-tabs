@@ -21,6 +21,7 @@ const PAYLOAD = {
   sessions: {
     ready: true,
     total: 2,
+    visible: ['session-b', 'session-c'],
     archived: ['session-a', 'session-d'],
     items: [
       { sessionId: 'session-a', title: '会话A', updatedAt: 2 },
