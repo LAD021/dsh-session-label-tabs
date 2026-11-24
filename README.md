@@ -67,6 +67,29 @@ dsh plugin --profile desktop add "link:<本仓库路径>"
 - 文件不存在时会从包里的 `labels.config.default.json` 复制一份。
 - 当前选中的标签存在 `localStorage`（`youxia-session-labels:filter`），**重启后仍然记得**，不会退回全量。
 
+## 本地脚本通道（AI / 脚本打标签）
+
+HTTP API 只认已登录的 owner，脚本直接调会 403。为此插件在启动时生成一枚本地令牌：
+
+- 位置：`%USERPROFILE%\.dsh\session-labels\local.token`（权限 0600，只有本账户读得到；删掉即关闭该通道，重启后重新生成）
+- 用法：本机回环请求带上请求头 `X-DSH-Local-Token: <令牌>`，即可通过 owner 校验
+- 只对 `127.0.0.1` / `::1` 生效，外部地址带令牌也无效
+
+```powershell
+$t = (Get-Content "$HOME\.dsh\session-labels\local.token" -Raw).Trim()
+Invoke-RestMethod 'http://127.0.0.1:<port>/youxia-session-labels/api' -Headers @{'X-DSH-Local-Token'=$t}
+```
+
+仓库自带 CLI（读同一枚令牌，默认取 `DSH_WEB_URL`）：
+
+```powershell
+node scripts/labels.mjs list
+node scripts/labels.mjs tag this 插件维护
+node scripts/labels.mjs untag this 插件维护
+node scripts/labels.mjs create 新标签 --color '#34C759' --icon '🏷'
+node scripts/labels.mjs remove 新标签
+```
+
 ## HTTP API
 
 标签服务器在 `/youxia-session-labels/api`（仅 owner 可调，JSON）：

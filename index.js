@@ -1,7 +1,7 @@
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { createHash } from 'node:crypto';
-import { readFileSync, writeFileSync, watchFile, unwatchFile } from 'node:fs';
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import { mkdirSync, readFileSync, writeFileSync, watchFile, unwatchFile } from 'node:fs';
 import { openStore, invalid } from './lib/store.js';
 import { catalog } from './lib/sessions.js';
 
@@ -13,7 +13,38 @@ export const ROUTE = '/youxia-session-labels/api';
  * 文件内容指纹会被记进库，所以手动在界面里改过的样式不会被反复覆盖。
  */
 export const CONFIG_NAME = 'labels.config.json';
+/**
+ * 本地脚本通道。`~/.dsh/session-labels/local.token` 里放一串随机令牌（0600），
+ * 本机回环请求带上 `X-DSH-Local-Token` 头就算已授权，供 AI / 脚本打标签。
+ * 令牌文件缺省自动生成；删掉它即关闭这条通道。
+ */
+export const LOCAL_TOKEN_NAME = 'local.token';
+export function localTokenPath(home) { return join(home, 'session-labels', LOCAL_TOKEN_NAME); }
+export function ensureLocalToken(file) {
+  try {
+    const existing = readFileSync(file, 'utf8').trim();
+    if (existing.length >= 32) return existing;
+  } catch { /* 没有就生成 */ }
+  const token = randomBytes(24).toString('hex');
+  mkdirSync(join(file, '..'), { recursive: true });
+  writeFileSync(file, token + '\n', { mode: 0o600 });
+  return token;
+}
+function localAuthorized(req) {
+  const socket = req.socket ?? req.connection;
+  const remote = String(socket?.remoteAddress ?? '');
+  if (remote !== '127.0.0.1' && remote !== '::1' && remote !== '::ffff:127.0.0.1') return false;
+  const given = String(req.headers?.['x-dsh-local-token'] ?? '');
+  if (!given) return false;
+  const home = process.env.DSH_HOME || join(homedir(), '.dsh');
+  let expected;
+  try { expected = readFileSync(localTokenPath(home), 'utf8').trim(); } catch { return false; }
+  if (expected.length < 32) return false;
+  const a = Buffer.from(given), b = Buffer.from(expected);
+  return a.length === b.length && timingSafeEqual(a, b);
+}
 export function authorize(ctx, req) {
+  if (localAuthorized(req)) return;
   const connection = ctx.get('connection');
   if (!connection?.admit) throw invalid('认证服务不可用', 503);
   const admission = connection.admit(req);
@@ -124,6 +155,8 @@ export function apply(ctx) {
       const home = process.env.DSH_HOME || join(homedir(), '.dsh');
       const dir = join(home, 'session-labels');
       const file = join(dir, CONFIG_NAME);
+      try { ensureLocalToken(localTokenPath(home)); }
+      catch (error) { console.warn('[session-label-tabs] 本地令牌写入失败，脚本通道不可用：' + error.message); }
       const store = openStore(join(dir, 'labels.sqlite'));
       if (!(() => { try { readFileSync(file, 'utf8'); return true; } catch { return false; } })()) seedConfig(store, file);
       try { applyConfig(store, file); } catch (error) { console.warn('[session-label-tabs] 配置应用失败：' + error.message); }
