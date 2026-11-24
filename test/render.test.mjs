@@ -106,7 +106,7 @@ function walk(node, visit) {
   walk(node.children, visit);
 }
 
-test.skip('悬停页签弹出所有标签名；划到某个标签，会话列表实时只剩它；点一下才定下来', async () => {
+test('悬停页签弹出所有标签名；划到某个标签，会话列表实时只剩它；点一下才定下来', async () => {
   const module = await boot();
   let passed = null;
   const original = {
@@ -180,7 +180,7 @@ test.skip('悬停页签弹出所有标签名；划到某个标签，会话列表
   assert.deepEqual(passed.useSessions(v => v).ids, ['session-a', 'session-b'], '移开后应还原');
 });
 
-test.skip('未打标视图同样剔除已归档会话', async () => {
+test('未打标视图同样剔除已归档会话', async () => {
   const module = await boot();
   let passed = null;
   const original = { component: p2 => { passed = p2; return null; }, children: { 'sidebar.session.row.trailing': true } };

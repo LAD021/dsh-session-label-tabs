@@ -397,11 +397,9 @@ window.__ModuleLoader__.load({
         // useSessions input BEFORE grouping/watermarks; never mutate the Host list.
         // Only this entry is touched, and unloading restores its previous component.
         ctx.slots.inject('sidebar.workspaces', () => {
-          // HOTFIX 2026-11-25 (dsh 0.2.2-rc.5):
-          // 这段替换宿主 WorkspaceBrowser 的 component，并把 props.useSessions 换成
-          // useFilteredSessions（回调里再调 useSessions + useMemo）。在该宿主版本上
-          // 原生会话列表会整个渲染成「暂无会话」，所以先停用；标签打标/着色/右键菜单不受影响。
-          if (!window.__YXSL_LIST_ADAPTER__) return () => {};
+          // 兼容性约定：传下去的 useSessions 必须是纯函数，内部不要再调 Hook。
+          // 2026-11-25 之前这里把 useSessions/useMemo 塞进回调，dsh 0.2.2-rc.5 上
+          // 会把原生会话列表渲染成空；改法见下面 filteredSnapshot + useFilteredSessions。
           const saved = new Map();
           let busy = false;
           function bump() {
@@ -507,16 +505,19 @@ window.__ModuleLoader__.load({
                         .then(ok => { if (ok) ctx.contextMenus.notify('新会话已自动打上「' + tag.name + '」'); });
                     }
                   }, [rawSnapshot, following, f, state.tags]);
-                  const useFilteredSessions = React.useCallback((selector = value => value) => {
-                    const original = props.useSessions(value => value);
-                    const narrowed = React.useMemo(() => {
-                      const base = filterSnapshot(original, state, active);
-                      if (archived.size === 0 || (!active.untagged && active.ids.length === 0)) return base;
-                      const ids = base.ids.filter(id => !archived.has(id));
-                      return ids.length === base.ids.length ? base : { ...base, ids };
-                    }, [original, state, active, archived]);
-                    return selector(narrowed);
-                  }, [props.useSessions, state, active, archived]);
+                  // HOTFIX 2026-11-25: 旧实现把 useSessions + useMemo 塞进 useCallback，
+                  // 宿主调用时等于 Hook 套 Hook；dsh 0.2.2-rc.5 上会拿到空快照，把原生列表清空。
+                  // 现在改为：顶层只取一次原始快照（rawSnapshot），过滤结果用 useMemo 算好，
+                  // 传下去的 useSessions 只是读这份结果的纯函数，内部不再调用任何 Hook。
+                  const filteredSnapshot = React.useMemo(() => {
+                    if (!rawSnapshot) return null;
+                    const base = filterSnapshot(rawSnapshot, state, active);
+                    if (archived.size === 0 || (!active.untagged && active.ids.length === 0)) return base;
+                    const ids = base.ids.filter(id => !archived.has(id));
+                    return ids.length === base.ids.length ? base : { ...base, ids };
+                  }, [rawSnapshot, state, active, archived]);
+                  const useFilteredSessions = React.useCallback((selector = value => value) =>
+                    selector(filteredSnapshot || rawSnapshot), [filteredSnapshot, rawSnapshot]);
                   // The native browser persists reconciled manual orders. Never save
                   // a filtered subset as the user's complete order or allow partial drag sorting.
                   const actions = React.useMemo(() => protectOrder(props.actions, active), [props.actions, active]);
