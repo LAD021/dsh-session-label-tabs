@@ -226,7 +226,8 @@ window.__ModuleLoader__.load({
           return h('section', { className: 'yxsl yxsl-settings' },
             h('div', { className: 'yxsl-lead' },
               h('p', { className: 'yxsl-muted' }, '用标签整理会话。右键会话 → 标签即可打标；同一会话可拥有多个标签。'),
-              h('p', { className: 'yxsl-muted' }, '删除标签只移除标签及其关联，不删除会话。数据保存在本机 Host，卸载后保留；不会发送到第三方。')),
+              h('p', { className: 'yxsl-muted' }, '删除标签只移除标签及其关联，不删除会话。数据保存在本机 Host，卸载后保留；不会发送到第三方。'),
+              h('p', { className: 'yxsl-muted' }, '统计口径：只算「绑定到已注册工作区 + 未归档 + 非子智能体 + 有标题」的会话；空会话与已归档会话不计入角标，也不出现在按标签的视图里。')),
             status.error && h('div', { className: 'yxsl-error', role: 'alert' }, status.error, ' ', h('button', { className: 'yxsl-btn', onClick: refresh }, '重试')),
             h('div', { className: 'yxsl-field' },
               h('label', { className: 'yxsl-fieldhead' }, h('span', { className: 'yxsl-label' }, '会话显示方式'),
@@ -437,7 +438,7 @@ window.__ModuleLoader__.load({
                     onClick: () => { hover.set(null); commit(entry); },
                   }, glyph(entry),
                   h('span', { className: 'yxsl-railflyname' }, entry.name),
-                  h('span', { className: 'yxsl-railcount' }, String(counts.get(entry.key) || 0))));
+                  h('span', { className: 'yxsl-railcount', title: '未归档、有标题的会话数' }, String(counts.get(entry.key) || 0))));
                   return h('nav', { className: 'yxsl yxsl-rail', 'aria-label': '标签页签', onMouseLeave: () => hover.set(null) },
                     h('div', { className: 'yxsl-railscroll' }, ...railRows),
                     h('div', { className: 'yxsl-railflyout', role: 'group', 'aria-label': '标签' }, ...flyRows));

@@ -82,6 +82,22 @@ dsh plugin --profile desktop add "link:<本仓库路径>"
 | `POST {op:"remove", id}` | 删标签及关联 |
 | `POST {op:"appearance", value:"tint"|"marks"}` | 显示方式 |
 
+## 会话口径（角标与按标签视图统计什么）
+
+一个会话被算进角标 / 出现在按标签的视图里，必须**同时**满足：
+
+| # | 条件 | 判定依据 |
+|---|---|---|
+| 1 | 会话目录存在且有日志 | `~/.dsh/sessions/<组>/<id>/session.v4.jsonl.zstd` 或 `session.jsonl` |
+| 2 | 绑定到已注册工作区 | id 出现在 `~/.dsh/storages/workspace.json` 的 `tables.workspaces[*].sessionIds` |
+| 3 | 未归档 | id 不在 `global.archivedSessionIds` |
+| 4 | 不是子智能体 | `identity.delegationDepth = 0` 且 `origin ≠ subagent` |
+| 5 | 有标题 | `session_projcache` 的 `rows.title.val` 非空 |
+
+- **工作区已注销的孤儿会话不算**（目录还在、侧栏没有入口，统计它们只会让数字对不上）。
+- **空会话（无标题）不算**，也不建议打标——它们点了没有内容。
+- 因此「全部 / 未打标 / 各标签」三个角标与列表行数始终是同一口径。
+
 ## 兼容
 
 - 目标 DSH ≥ 0.2.2-rc.1，Node ≥ 24.9。
