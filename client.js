@@ -28,7 +28,7 @@ window.__ModuleLoader__.load({
     const followTarget = filter => (!filter.untagged && filter.ids.length === 1) ? filter.ids[0] : null;
     /**
      * 「整理」视图的顺序：置顶由宿主自己排在前面，这里只排后面两段——
-     * 普通会话（按时间倒序）在前，带「等待中」标签的会话（同样时间倒序）沉底。
+     * 普通会话（按时间正序，久未动的在前）在上，带「等待中」标签的会话（同样正序）沉底。
      * @returns {Record<string, string[]>} 工作区 id → 该工作区的会话 id 顺序
      */
     function tidyOrders(snapshot, { pinned = new Set(), waiting = new Set(), workspaceOf = {} } = {}) {
@@ -44,10 +44,11 @@ window.__ModuleLoader__.load({
         const bucket = buckets.get(workspaceId);
         (waiting.has(id) ? bucket.waiting : bucket.ordinary).push({ id, at: Number(summary.updatedAt) || 0 });
       }
-      const byRecency = (left, right) => right.at - left.at || (left.id < right.id ? -1 : 1);
+      // 这个视图是「该回谁」清单：越久没动的越靠上，所以按时间正序（旧的在前）。
+      const byStaleness = (left, right) => left.at - right.at || (left.id < right.id ? -1 : 1);
       const orders = {};
       for (const [workspaceId, bucket] of buckets) {
-        orders[workspaceId] = [...bucket.ordinary.sort(byRecency), ...bucket.waiting.sort(byRecency)].map(entry => entry.id);
+        orders[workspaceId] = [...bucket.ordinary.sort(byStaleness), ...bucket.waiting.sort(byStaleness)].map(entry => entry.id);
       }
       return orders;
     }
@@ -285,7 +286,7 @@ window.__ModuleLoader__.load({
               h('p', { className: 'yxsl-muted' }, '用标签整理会话。右键会话 → 标签即可打标；同一会话可拥有多个标签。'),
               h('p', { className: 'yxsl-muted' }, '删除标签只移除标签及其关联，不删除会话。数据保存在本机 Host，卸载后保留；不会发送到第三方。'),
               h('p', { className: 'yxsl-muted' }, '统计口径：只算「绑定到已注册工作区 + 未归档 + 非子智能体 + 有标题」的会话；空会话与已归档会话不计入角标，也不出现在按标签的视图里。'),
-              h('p', { className: 'yxsl-muted' }, '「整理」页签：置顶在最前，普通会话按时间倒序居中，带「等待中」标签的会话沉底。它通过宿主的「手动排序」实现，激活期间拖拽排序会被覆盖；再点一次恢复「最近更新」。')),
+              h('p', { className: 'yxsl-muted' }, '「整理」页签：给「久未回复」用的——置顶在最前，普通会话按最近活动时间正序（越久没动越靠上）居中，带「等待中」标签的会话沉底。它通过宿主的「手动排序」实现，激活期间禁用拖拽；再点一次恢复「最近更新」。')),
             status.error && h('div', { className: 'yxsl-error', role: 'alert' }, status.error, ' ', h('button', { className: 'yxsl-btn', onClick: refresh }, '重试')),
             h('div', { className: 'yxsl-field' },
               h('label', { className: 'yxsl-fieldhead' }, h('span', { className: 'yxsl-label' }, '会话显示方式'),
@@ -486,9 +487,9 @@ window.__ModuleLoader__.load({
                   // 「整理」页签不是筛选而是排序开关：点开=全部会话按 置顶→普通→等待中 排。
                   const tidyOn = useSource(tidy) && allOn;
                   const entries = [
-                    { key: '__all', name: '全部', tint: 'var(--dsw-alias-label-primary,currentColor)', icon: '', active: allOn && !tidyOn },
+                    { key: '__all', name: '全部', tint: 'var(--dsw-alias-label-primary,currentColor)', icon: '🗂', active: allOn && !tidyOn },
                     { key: '__tidy', name: '整理', tint: 'var(--dsw-alias-label-secondary,#8e8e93)', icon: '⇅', active: tidyOn },
-                    { key: '__untagged', name: '未打标', tint: 'var(--dsw-alias-label-tertiary,#888)', icon: '', active: f.untagged === true },
+                    { key: '__untagged', name: '未打标', tint: 'var(--dsw-alias-label-tertiary,#888)', icon: '○', active: f.untagged === true },
                   ];
                   for (const tag of state.tags) entries.push({ key: tag.id, name: tag.name, tint: tone(tag.color), icon: tag.icon || '', active: oneOn(tag.id) });
                   const glyph = entry => entry.icon
@@ -605,11 +606,26 @@ window.__ModuleLoader__.load({
                     selector(filteredSnapshot || rawSnapshot), [filteredSnapshot, rawSnapshot]);
                   // The native browser persists reconciled manual orders. Never save
                   // a filtered subset as the user's complete order or allow partial drag sorting.
-                  const actions = React.useMemo(() => protectOrder(props.actions, active), [props.actions, active]);
+                  // 整理模式下还要掐掉宿主的「同步顺序」：它会按自己算的顺序再持久化一次，
+                  // 把插件写的顺序冲掉（表现为点了整理但顺序没变）。
+                  const actions = React.useMemo(() => {
+                    const base = protectOrder(props.actions, active);
+                    if (!tidyOn) return base;
+                    return { ...base, syncSessionOrders() {} };
+                  }, [props.actions, active, tidyOn]);
                   const searchSessions = React.useCallback(async (...args) =>
                     filterSearch(await props.searchSessions(...args), state, active), [props.searchSessions, state, active]);
+                  // 「整理」视图里禁掉拖拽：行能不能拖由宿主问 useSessionAccess 的
+                  // workspace/insertSessionBefore，这里对它答「不行」。顺序由规则算，拖了也会被覆盖。
+                  // 注意必须照样调用原 Hook（它内部可能用到 React Hook），只在返回值上否决。
+                  const useSessionAccess = React.useCallback((sessionId, actionId) => {
+                    const allowed = typeof props.useSessionAccess === 'function'
+                      ? props.useSessionAccess(sessionId, actionId) : true;
+                    if (tidyOn && actionId === 'workspace/insertSessionBefore') return false;
+                    return allowed;
+                  }, [props.useSessionAccess, tidyOn]);
                   React.useEffect(() => { updateUI({ adapter: typeof props.useSessions === 'function' }); }, [props.useSessions]);
-                  const tree = h(Original, { ...props, actions, searchSessions,
+                  const tree = h(Original, { ...props, actions, searchSessions, useSessionAccess,
                     ...(typeof props.useSessions === 'function' ? { useSessions: useFilteredSessions } : {}) });
                   // Sidebar collapsed to rail (icon-only) or no width info: never restructure it.
                   if (props.wide === false) return tree;
