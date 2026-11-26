@@ -15,7 +15,8 @@ export interface TagSnapshot {
 
 export type TagSelection = 'all' | 'untagged' | string
 
-const ENDPOINT = '/youxia-session-labels/api'
+export const TAGS_ENDPOINT = '/youxia-session-labels/api'
+const ENDPOINT = TAGS_ENDPOINT
 const SELECTION_KEY = 'youxia-session-labels:selected'
 const EMPTY: TagSnapshot = { tags: [], assignments: {} }
 

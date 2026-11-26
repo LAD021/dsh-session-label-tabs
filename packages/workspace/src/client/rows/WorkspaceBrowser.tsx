@@ -39,7 +39,7 @@ import {
 } from '../tree.ts'
 import { ProjectRowItem, SearchResultItem, SessionNodeItem } from './Rows.tsx'
 import { TagsBar } from '../tags/TagsBar.tsx'
-import { tagAllows, useSelection, useTags } from '../tags/use-tags.ts'
+import { tagAllows, TAGS_ENDPOINT, useSelection, useTags } from '../tags/use-tags.ts'
 import { FLAT_SESSION_ORDER_KEY, type SessionGroupBy } from '../stores.ts'
 import { WorkspacePickFlow } from '../WorkspacePicker.tsx'
 import css from './WorkspaceBrowser.module.css'
@@ -947,6 +947,28 @@ export function WorkspaceBrowser({
   // 标签：数据来自侧栏自己注册的 /youxia-session-labels/api；服务挂了就退化成「没有标签」。
   const tagSnapshot = useTags()
   const [tagSelection, setTagSelection] = useSelection(tagSnapshot)
+  // 新建会话自动跟随当前标签：停在某个标签下新建的会话，出现时自动打上这个标签。
+  const seenSessions = useRef<Set<SessionId> | null>(null)
+  useEffect(() => {
+    const ids = list.ids
+    if (seenSessions.current === null) {
+      seenSessions.current = new Set(ids)
+      return
+    }
+    const seen = seenSessions.current
+    const fresh = ids.filter(id => !seen.has(id))
+    for (const id of ids) seen.add(id)
+    if (fresh.length === 0) return
+    if (tagSelection === 'all' || tagSelection === 'untagged') return
+    for (const sessionId of fresh) {
+      void fetch(TAGS_ENDPOINT, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ op: 'assign', id: tagSelection, sessionId, enabled: true }),
+      }).catch(() => { /* 打标失败不影响新建 */ })
+    }
+  }, [list.ids, tagSelection])
   const storedWorkspaces = useWorkspaces(state => state.items)
   // The resolved name, not `t`, is the memo dependency: the bound seat keeps
   // its identity across a language switch.

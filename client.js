@@ -492,6 +492,11 @@ window.__ModuleLoader__.load({
         // useSessions input BEFORE grouping/watermarks; never mutate the Host list.
         // Only this entry is touched, and unloading restores its previous component.
         ctx.slots.inject('sidebar.workspaces', () => {
+          // 与侧边栏 fork（dsh-workspace-tags）共存时，页签条与筛选由 fork 负责，
+          // 这里只保留右键打标、标题着色、行尾标签、设置页等外围能力。
+          try {
+            if (window.__DSH_WORKSPACE_TAGS__ === true || window.localStorage.getItem(NS + ':unwrapped') === '1') return () => {}
+          } catch { /* 私密窗口：照常包一层 */ }
           // 兼容性约定：传下去的 useSessions 必须是纯函数，内部不要再调 Hook。
           // 2026-11-25 之前这里把 useSessions/useMemo 塞进回调，dsh 0.2.2-rc.5 上
           // 会把原生会话列表渲染成空；改法见下面 filteredSnapshot + useFilteredSessions。

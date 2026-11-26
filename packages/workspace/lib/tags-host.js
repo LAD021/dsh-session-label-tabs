@@ -194,9 +194,14 @@ export function apply(ctx) {
       watchFile(file, { interval: 1500 }, () => {
         try { applyConfig(store, file); } catch (error) { console.warn('[session-label-tabs] 配置应用失败：' + error.message); }
       });
-      const stop = scoped.webServer.register({ kind: 'exact', path: ROUTE, handler: handler(scoped, store) });
+      let stop = () => {};
+      try {
+        stop = scoped.webServer.register({ kind: 'exact', path: ROUTE, handler: handler(scoped, store) });
+      } catch (error) {
+        // 旧插件（dsh-session-label-tabs）也注册同一个路由：谁先注册谁服务，这里让位。
+        console.warn('[workspace-tags] 标签路由已由其它插件提供，本次跳过注册：' + error.message);
+      }
       return () => { stop(); unwatchFile(file); store.close(); };
     });
   });
 }
-

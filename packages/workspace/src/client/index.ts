@@ -143,6 +143,9 @@ export const inject = ['contextMenus',
  * @param ctx - client root context.
  */
 export function apply(ctx: Context): void {
+  // 标记「侧栏由 fork 接管」：旧标签插件（dsh-session-label-tabs）据此不再包一层，
+  // 只保留右键打标、标题着色、行尾标签与设置页。
+  try { (window as unknown as Record<string, unknown>).__DSH_WORKSPACE_TAGS__ = true } catch { /* 非浏览器环境忽略 */ }
   const sessions = ctx.get('sessions') as ISessions
   const workspaces = ctx.get('workspaces') as IWorkspaces
   // One viewing-store instance, created here as ui-layout does for its layout

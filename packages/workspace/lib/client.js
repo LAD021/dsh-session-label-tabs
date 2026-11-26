@@ -2304,7 +2304,8 @@ var import_clsx2 = __toESM(require_clsx(), 1);
 
 // src/client/tags/use-tags.ts
 var import_react4 = require("react");
-var ENDPOINT = "/youxia-session-labels/api";
+var TAGS_ENDPOINT = "/youxia-session-labels/api";
+var ENDPOINT = TAGS_ENDPOINT;
 var SELECTION_KEY = "youxia-session-labels:selected";
 var EMPTY = { tags: [], assignments: {} };
 var cached = EMPTY;
@@ -3333,6 +3334,28 @@ function WorkspaceBrowser({
   const list = useSessions((state) => state);
   const tagSnapshot = useTags();
   const [tagSelection, setTagSelection] = useSelection(tagSnapshot);
+  const seenSessions = (0, import_react7.useRef)(null);
+  (0, import_react7.useEffect)(() => {
+    const ids = list.ids;
+    if (seenSessions.current === null) {
+      seenSessions.current = new Set(ids);
+      return;
+    }
+    const seen = seenSessions.current;
+    const fresh = ids.filter((id) => !seen.has(id));
+    for (const id of ids) seen.add(id);
+    if (fresh.length === 0) return;
+    if (tagSelection === "all" || tagSelection === "untagged") return;
+    for (const sessionId of fresh) {
+      void fetch(TAGS_ENDPOINT, {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ op: "assign", id: tagSelection, sessionId, enabled: true })
+      }).catch(() => {
+      });
+    }
+  }, [list.ids, tagSelection]);
   const storedWorkspaces = useWorkspaces((state) => state.items);
   const defaultWorkspaceName = t("workspace.defaultName");
   const workspaces = (0, import_react7.useMemo)(
@@ -5316,6 +5339,10 @@ var inject = [
   "remoteAccess"
 ];
 function apply(ctx) {
+  try {
+    window.__DSH_WORKSPACE_TAGS__ = true;
+  } catch {
+  }
   const sessions = ctx.get("sessions");
   const workspaces = ctx.get("workspaces");
   const viewHandle = createWorkspaceViewStore();
