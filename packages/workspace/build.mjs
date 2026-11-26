@@ -15,6 +15,7 @@ const result = await build({
   target: 'es2022',
   jsx: 'automatic',
   loader: { '.css': 'local-css' },
+  jsxDev: false,
   alias: { clsx: resolve(here, 'shims/clsx.cjs') },
   // 依赖直接借用桌面 profile 已安装的那份（版本与宿主一致）。
   nodePaths: ['C:/Users/xhh52/.dsh/profiles/desktop/node_modules'],
@@ -22,6 +23,7 @@ const result = await build({
   external: ['react', 'react/jsx-runtime', '@deepseek-ai/cordis', '@deepseek-ai/dsh-client-store', '@deepseek-ai/dsh-client-ui-primitives'],
   logLevel: 'info',
   outfile: 'client.js',
+  define: { 'process.env.NODE_ENV': '"production"' },
 });
 
 const js = result.outputFiles.find(file => file.path.endsWith('.js'))?.text ?? '';

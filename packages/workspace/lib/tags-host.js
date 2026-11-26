@@ -1,0 +1,202 @@
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import { mkdirSync, readFileSync, writeFileSync, watchFile, unwatchFile } from 'node:fs';
+import { openStore, invalid } from './tags-store.js';
+import { catalog } from './sessions.js';
+
+export const name = 'session-labels';
+export const ROUTE = '/youxia-session-labels/api';
+/**
+ * 标签外观的配置文件（与 labels.sqlite 同目录）。
+ * AI 或任何脚本改这个文件，插件会在 1.5 秒内把排序、颜色、图标应用上去；
+ * 文件内容指纹会被记进库，所以手动在界面里改过的样式不会被反复覆盖。
+ */
+export const CONFIG_NAME = 'labels.config.json';
+/**
+ * 本地脚本通道。`~/.dsh/session-labels/local.token` 里放一串随机令牌（0600），
+ * 本机回环请求带上 `X-DSH-Local-Token` 头就算已授权，供 AI / 脚本打标签。
+ * 令牌文件缺省自动生成；删掉它即关闭这条通道。
+ */
+export const LOCAL_TOKEN_NAME = 'local.token';
+export function localTokenPath(home) { return join(home, 'session-labels', LOCAL_TOKEN_NAME); }
+export function ensureLocalToken(file) {
+  try {
+    const existing = readFileSync(file, 'utf8').trim();
+    if (existing.length >= 32) return existing;
+  } catch { /* 没有就生成 */ }
+  const token = randomBytes(24).toString('hex');
+  mkdirSync(join(file, '..'), { recursive: true });
+  writeFileSync(file, token + '\n', { mode: 0o600 });
+  return token;
+}
+function localAuthorized(req) {
+  const socket = req.socket ?? req.connection;
+  const remote = String(socket?.remoteAddress ?? '');
+  if (remote !== '127.0.0.1' && remote !== '::1' && remote !== '::ffff:127.0.0.1') return false;
+  const given = String(req.headers?.['x-dsh-local-token'] ?? '');
+  if (!given) return false;
+  const home = process.env.DSH_HOME || join(homedir(), '.dsh');
+  let expected;
+  try { expected = readFileSync(localTokenPath(home), 'utf8').trim(); } catch { return false; }
+  if (expected.length < 32) return false;
+  const a = Buffer.from(given), b = Buffer.from(expected);
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+export function authorize(ctx, req) {
+  if (localAuthorized(req)) return;
+  const connection = ctx.get('connection');
+  if (!connection?.admit) throw invalid('认证服务不可用', 503);
+  const admission = connection.admit(req);
+  if (!admission || 'rejection' in admission || admission.peer?.principal?.kind !== 'owner') throw invalid('仅限已认证的 owner', 403);
+}
+async function body(req) {
+  if (!String(req.headers['content-type'] ?? '').toLowerCase().startsWith('application/json')) throw invalid('只接受 application/json', 415);
+  let size = 0;
+  const chunks = [];
+  for await (const chunk of req) {
+    size += chunk.length;
+    if (size > 16384) throw invalid('请求体过大', 413);
+    chunks.push(chunk);
+  }
+  try { return JSON.parse(Buffer.concat(chunks).toString('utf8')); }
+  catch { throw invalid('JSON 格式错误'); }
+}
+/**
+ * 会话级操作：改标题、归档/取消归档。都不归标签库管，转给 Host 自己的服务。
+ * 缺服务时明确报错，不静默当成标签操作。
+ * @returns 已处理时返回结果对象，不是会话操作时返回 undefined。
+ */
+export async function sessionOp(ctx, command) {
+  if (!command || typeof command !== 'object') return undefined;
+  const sessionId = command.sessionId;
+  if (typeof sessionId !== 'string' || !sessionId) return undefined;
+  if (command.op === 'title') {
+    if (typeof command.title !== 'string') throw invalid('title 须为字符串');
+    const controller = ctx.get('sessionController');
+    if (!controller?.rename) throw invalid('宿主的会话服务不可用，无法改标题', 503);
+    const result = await controller.rename({ sessionId, title: command.title });
+    return { ok: true, sessionId, title: result.title };
+  }
+  if (command.op === 'archive') {
+    if (typeof command.archived !== 'boolean') throw invalid('archived 须为布尔值');
+    const controller = ctx.get('workspaceController');
+    if (!controller) throw invalid('宿主的工作区服务不可用，无法归档', 503);
+    const result = command.archived
+      ? await controller.archiveSession({ sessionId })
+      : await controller.unarchiveSession({ sessionId });
+    return { ok: true, sessionId, archived: command.archived, archivedSessionIds: result?.archivedSessionIds };
+  }
+  return undefined;
+}
+const SESSION_OPS = new Set(['title', 'archive']);
+export function handler(ctx, store) {
+  return async (req, res) => {
+    let status = 200, payload, extra;
+    try {
+      authorize(ctx, req);
+      const command = req.method === 'POST' ? await body(req) : undefined;
+      if (req.method === 'GET') payload = store.snapshot();
+      else if (req.method === 'POST' && SESSION_OPS.has(command?.op)) extra = await sessionOp(ctx, command);
+      else if (req.method === 'POST') payload = store.mutate(command);
+      else throw invalid('不支持此请求方法', 405);
+      if (extra) payload = { ...store.snapshot(), ...extra };
+      if (payload && !payload.error) payload.sessions = catalog(process.env.DSH_HOME || join(homedir(), '.dsh'), Object.keys(payload.assignments || {}));
+    } catch (error) {
+      status = error.status ?? 500;
+      payload = { error: status === 500 ? '操作失败，原数据未被覆盖。请检查磁盘与 Host 日志。' : error.message };
+      if (status === 500) console.error('[dsh-session-labels]', error);
+    }
+    res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
+    res.end(JSON.stringify(payload));
+  };
+}
+
+/**
+ * 首次运行：把包里的 labels.config.default.json 复制成用户配置。
+ * 包里那份是"默认配置"，随仓库一起发布；用户可以随便改自己那份。
+ */
+function seedConfig(store, file) {
+  const fallback = () => {
+    const state = store.snapshot();
+    const style = {};
+    for (const tag of state.tags) style[tag.name] = { color: tag.color, icon: tag.icon ?? '' };
+    return { order: state.tags.map(tag => tag.name), style, appearance: state.appearance };
+  };
+  let config;
+  try {
+    config = JSON.parse(readFileSync(new URL('./labels.config.default.json', import.meta.url), 'utf8'));
+  } catch (error) {
+    console.warn('[session-label-tabs] 读不到默认配置，改用当前状态生成：' + error.message);
+    config = fallback();
+  }
+  try { writeFileSync(file, JSON.stringify(config, null, 2) + '\n', 'utf8'); }
+  catch (error) { console.warn('[session-label-tabs] 无法写入种子配置：' + error.message); }
+}
+
+/**
+ * 把配置文件应用到库里。返回是否真的改了东西。
+ * @returns {boolean}
+ */
+export function applyConfig(store, file) {
+  let raw;
+  try { raw = readFileSync(file, 'utf8'); } catch { return false; }
+  let config;
+  try { config = JSON.parse(raw); }
+  catch (error) { console.warn('[session-label-tabs] labels.config.json 解析失败：' + error.message); return false; }
+  if (!config || typeof config !== 'object' || Array.isArray(config)) return false;
+  const hash = createHash('sha1').update(raw).digest('hex');
+  if (store.snapshot().config?.hash === hash) return false;
+  const byName = new Map(store.snapshot().tags.map(tag => [tag.name.toLocaleLowerCase(), tag]));
+  const style = config.style && typeof config.style === 'object' ? config.style : {};
+  for (const [label, spec] of Object.entries(style)) {
+    const tag = byName.get(String(label).toLocaleLowerCase());
+    if (!tag || !spec || typeof spec !== 'object') continue;
+    // 颜色和图标分开写：坏颜色不该把图标一起拖下水。
+    if (typeof spec.color === 'string') {
+      try { store.mutate({ op: 'style', id: tag.id, color: spec.color }); }
+      catch (error) { console.warn('[session-label-tabs] 配置颜色被拒绝（' + label + '）：' + error.message); }
+    }
+    if (spec.icon !== undefined) {
+      try { store.mutate({ op: 'style', id: tag.id, icon: spec.icon }); }
+      catch (error) { console.warn('[session-label-tabs] 配置图标被拒绝（' + label + '）：' + error.message); }
+    }
+  }
+  if (Array.isArray(config.order) && config.order.length) {
+    const known = new Set(store.snapshot().tags.map(tag => tag.id));
+    const ids = config.order
+      .map(label => byName.get(String(label).toLocaleLowerCase())?.id)
+      .filter(id => id && known.has(id));
+    if (ids.length) {
+      try { store.mutate({ op: 'reorder', ids }); }
+      catch (error) { console.warn('[session-label-tabs] 配置排序被拒绝：' + error.message); }
+    }
+  }
+  if (config.appearance === 'tint' || config.appearance === 'marks') {
+    try { store.mutate({ op: 'appearance', value: config.appearance }); }
+    catch (error) { console.warn('[session-label-tabs] 配置显示方式被拒绝：' + error.message); }
+  }
+  try { store.mutate({ op: 'config', hash }); } catch { /* 指纹写不进去只影响去重 */ }
+  return true;
+}
+
+export function apply(ctx) {
+  ctx.inject(['webServer', 'connection'], scoped => {
+    scoped.effect(() => {
+      const home = process.env.DSH_HOME || join(homedir(), '.dsh');
+      const dir = join(home, 'session-labels');
+      const file = join(dir, CONFIG_NAME);
+      try { ensureLocalToken(localTokenPath(home)); }
+      catch (error) { console.warn('[session-label-tabs] 本地令牌写入失败，脚本通道不可用：' + error.message); }
+      const store = openStore(join(dir, 'labels.sqlite'));
+      if (!(() => { try { readFileSync(file, 'utf8'); return true; } catch { return false; } })()) seedConfig(store, file);
+      try { applyConfig(store, file); } catch (error) { console.warn('[session-label-tabs] 配置应用失败：' + error.message); }
+      watchFile(file, { interval: 1500 }, () => {
+        try { applyConfig(store, file); } catch (error) { console.warn('[session-label-tabs] 配置应用失败：' + error.message); }
+      });
+      const stop = scoped.webServer.register({ kind: 'exact', path: ROUTE, handler: handler(scoped, store) });
+      return () => { stop(); unwatchFile(file); store.close(); };
+    });
+  });
+}
+

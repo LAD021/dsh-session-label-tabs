@@ -38,6 +38,8 @@ import {
   pinCurrentBlank, reconcileManualOrder, sessionMemberIds, UNGROUPED_KEY,
 } from '../tree.ts'
 import { ProjectRowItem, SearchResultItem, SessionNodeItem } from './Rows.tsx'
+import { TagsBar } from '../tags/TagsBar.tsx'
+import { tagAllows, useSelection, useTags } from '../tags/use-tags.ts'
 import { FLAT_SESSION_ORDER_KEY, type SessionGroupBy } from '../stores.ts'
 import { WorkspacePickFlow } from '../WorkspacePicker.tsx'
 import css from './WorkspaceBrowser.module.css'
@@ -138,6 +140,16 @@ function useNativeDragAcceptance(active: boolean): void {
   }, [active])
 }
 
+/** 智能排序图标：三条递减横线（排序）+ 右上角星（智能）。 */
+function IconSmartSort() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
+      <path d="M3 6h11M3 12h8M3 18h5" />
+      <path d="M18.5 3.2l1 2.6 2.6 1-2.6 1-1 2.6-1-2.6-2.6-1 2.6-1z" fill="currentColor" stroke="none" />
+    </svg>
+  )
+}
+
 /** Grouping, ordering, and archived-filter menu; own open state so it resets with the wide chrome. */
 function ViewOptionsMenu({ groupBy, orderBy, archivedFilter, onGroupPick, onOrderPick, onArchivedFilterPick, t }: {
   groupBy: SessionGroupBy
@@ -162,6 +174,7 @@ function ViewOptionsMenu({ groupBy, orderBy, archivedFilter, onGroupPick, onOrde
         { type: 'label' as const, id: 'order-by', text: t('orderBy.label') },
         { id: 'manual', label: t('orderBy.manual'), icon: <IconChevronsUpDownOutlineRegular /> },
         { id: 'updated', label: t('orderBy.updated'), icon: <IconClockOutlineRegular /> },
+        { id: 'smart', label: '智能排序', icon: <IconSmartSort /> },
         { type: 'separator' as const, id: 'archived-filter-separator' },
         { type: 'label' as const, id: 'filter-by', text: t('filterBy.label') },
         { id: 'hide-archived', label: t('viewOptions.hideArchived'), icon: <IconArchiveOffOutlineRegular /> },
@@ -175,7 +188,7 @@ function ViewOptionsMenu({ groupBy, orderBy, archivedFilter, onGroupPick, onOrde
       ]}
       onSelect={(id) => {
         if (id === 'workspace' || id === 'workspace-tree' || id === 'flat') onGroupPick(id)
-        else if (id === 'manual' || id === 'updated') onOrderPick(id)
+        else if (id === 'manual' || id === 'updated' || id === 'smart') onOrderPick(id)
         else if (id === 'hide-archived') onArchivedFilterPick('default')
         else if (id === 'show-archived') onArchivedFilterPick('show')
         else if (id === 'only-archived') onArchivedFilterPick('only')
@@ -931,6 +944,9 @@ export function WorkspaceBrowser({
   const shortcutState = useWorkspaceShortcuts(state => state)
   // Ordering remains live while the rail or search replaces the list body.
   const list = useSessions(state => state)
+  // 标签：数据来自侧栏自己注册的 /youxia-session-labels/api；服务挂了就退化成「没有标签」。
+  const tagSnapshot = useTags()
+  const [tagSelection, setTagSelection] = useSelection(tagSnapshot)
   const storedWorkspaces = useWorkspaces(state => state.items)
   // The resolved name, not `t`, is the memo dependency: the bound seat keeps
   // its identity across a language switch.
@@ -980,6 +996,31 @@ export function WorkspaceBrowser({
     () => ({ pinnedSessionIds, archivedSessionIds }),
     [archivedSessionIds, pinnedSessionIds],
   )
+  /**
+   * 智能排序：置顶在前；普通会话按「越久没回复越靠上」；带「等待中」标签的沉底。
+   * 它是侧栏自己的排序模式，不写手动顺序，也不改宿主的其它视图。
+   */
+  const smartOrder = useMemo(() => {
+    const waitingTag = tagSnapshot.tags.find(tag => tag.name.trim() === '等待中')
+    const waiting = new Set<string>()
+    if (waitingTag !== undefined) {
+      for (const [sessionId, ids] of Object.entries(tagSnapshot.assignments)) {
+        if (ids.includes(waitingTag.id)) waiting.add(sessionId)
+      }
+    }
+    const pinnedRank = new Map(pinnedSessionIds.map((id, index) => [id, index]))
+    const recency = (id: SessionId): number => list.byId[id]?.updatedAt ?? 0
+    return (memberIds: readonly SessionId[]): SessionId[] => {
+      const inScope = memberIds.filter(id => list.byId[id] !== undefined)
+      const pinned = inScope
+        .filter(id => pinnedRank.has(id))
+        .sort((left, right) => (pinnedRank.get(left) ?? 0) - (pinnedRank.get(right) ?? 0))
+      const rest = inScope.filter(id => !pinnedRank.has(id))
+      const ordinary = rest.filter(id => !waiting.has(id)).sort((left, right) => recency(left) - recency(right))
+      const deferred = rest.filter(id => waiting.has(id)).sort((left, right) => recency(left) - recency(right))
+      return [...pinned, ...ordinary, ...deferred]
+    }
+  }, [list.byId, pinnedSessionIds, tagSnapshot])
   const rowState = useMemo<SessionRowState>(
     () => ({ ...orderState, archivedFilter }),
     [orderState, archivedFilter],
@@ -987,9 +1028,11 @@ export function WorkspaceBrowser({
   const flatMemberIds = useMemo(() => sessionMemberIds(list), [list])
   const orderedWorkspaces = useMemo(() => workspaces.map((workspace) => {
     const memberIds = workspace.sessionIds
-    const baseOrder = orderBy === 'updated'
-      ? orderByRecency(memberIds, list.byId)
-      : reconcileManualOrder(memberIds, sessionOrderByAccount[workspace.workspaceId], list.byId, orderState)
+    const baseOrder = orderBy === 'smart'
+      ? smartOrder(memberIds)
+      : orderBy === 'updated'
+        ? orderByRecency(memberIds, list.byId)
+        : reconcileManualOrder(memberIds, sessionOrderByAccount[workspace.workspaceId], list.byId, orderState)
     return {
       ...workspace,
       sessionIds: pinCurrentBlank(
@@ -999,23 +1042,55 @@ export function WorkspaceBrowser({
     }
   }), [currentBlank, list.byId, orderBy, orderState, sessionOrderByAccount, workspaces])
   const orderedUngroupedSessionIds = useMemo(() => {
-    const baseOrder = orderBy === 'updated'
-      ? orderByRecency(ungroupedMemberIds, list.byId)
-      : reconcileManualOrder(ungroupedMemberIds, sessionOrderByAccount[UNGROUPED_KEY], list.byId, orderState)
+    const baseOrder = orderBy === 'smart'
+      ? smartOrder(ungroupedMemberIds)
+      : orderBy === 'updated'
+        ? orderByRecency(ungroupedMemberIds, list.byId)
+        : reconcileManualOrder(ungroupedMemberIds, sessionOrderByAccount[UNGROUPED_KEY], list.byId, orderState)
     return pinCurrentBlank(
       baseOrder,
       currentBlank !== undefined && ungroupedMemberIds.includes(currentBlank) ? currentBlank : undefined,
     )
   }, [currentBlank, list.byId, orderBy, orderState, sessionOrderByAccount, ungroupedMemberIds])
   const orderedFlatSessionIds = useMemo(() => {
-    const baseOrder = orderBy === 'updated'
-      ? orderByRecency(flatMemberIds, list.byId)
-      : reconcileManualOrder(flatMemberIds, sessionOrderByAccount[FLAT_SESSION_ORDER_KEY], list.byId, orderState)
+    const baseOrder = orderBy === 'smart'
+      ? smartOrder(flatMemberIds)
+      : orderBy === 'updated'
+        ? orderByRecency(flatMemberIds, list.byId)
+        : reconcileManualOrder(flatMemberIds, sessionOrderByAccount[FLAT_SESSION_ORDER_KEY], list.byId, orderState)
     return pinCurrentBlank(
       baseOrder,
       currentBlank !== undefined && flatMemberIds.includes(currentBlank) ? currentBlank : undefined,
     )
   }, [currentBlank, flatMemberIds, list.byId, orderBy, orderState, sessionOrderByAccount])
+  // 标签筛选：空会话（正在新建的那条）永远保留，否则新建后立刻被筛没。
+  const tagVisible = useMemo(() => {
+    if (tagSelection === 'all') return null
+    return (sessionId: SessionId): boolean =>
+      list.byId[sessionId]?.blank === true || tagAllows(tagSnapshot, tagSelection, sessionId)
+  }, [list.byId, tagSelection, tagSnapshot])
+  const tagFilteredWorkspaces = useMemo(() => {
+    if (tagVisible === null) return orderedWorkspaces
+    return orderedWorkspaces.map(workspace => ({
+      ...workspace,
+      sessionIds: workspace.sessionIds.filter(tagVisible),
+    }))
+  }, [orderedWorkspaces, tagVisible])
+  const tagFilteredUngrouped = useMemo(
+    () => (tagVisible === null ? orderedUngroupedSessionIds : orderedUngroupedSessionIds.filter(tagVisible)),
+    [orderedUngroupedSessionIds, tagVisible],
+  )
+  const tagFilteredFlat = useMemo(
+    () => (tagVisible === null ? orderedFlatSessionIds : orderedFlatSessionIds.filter(tagVisible)),
+    [orderedFlatSessionIds, tagVisible],
+  )
+  // 角标口径与宿主列表一致：未归档、非空会话、非子智能体。
+  const tagCounterIds = useMemo(() => list.ids.filter(sessionId => {
+    const session = list.byId[sessionId]
+    if (session === undefined || session.blank) return false
+    if (session.origin === 'subagent') return false
+    return !archivedSessionIds.includes(sessionId)
+  }), [archivedSessionIds, list])
   const activeSessionOrders = useMemo<Readonly<Record<string, readonly SessionId[]>>>(() => Object.fromEntries([
     ...orderedWorkspaces.map(workspace => [workspace.workspaceId, workspace.sessionIds] as const),
     [UNGROUPED_KEY, orderedUngroupedSessionIds] as const,
@@ -1351,6 +1426,15 @@ export function WorkspaceBrowser({
 
       {/* Always-mounted seat keeps the region's flex slot while the list
           itself is wide-only. */}
+      {wide && (
+        <TagsBar
+          snapshot={tagSnapshot}
+          selection={tagSelection}
+          visibleSessionIds={tagCounterIds}
+          onSelect={setTagSelection}
+        />
+      )}
+
       <div ref={wide ? bindScrollerRef : undefined} className={css.listArea} data-sidebar-list-area="">
         {wide && (normalizedQuery !== ''
           ? (
@@ -1376,7 +1460,7 @@ export function WorkspaceBrowser({
                 useSessionAccess={useSessionAccess}
                 usePanelInfo={usePanelInfo}
                 list={list}
-                sessionIds={orderedFlatSessionIds}
+                sessionIds={tagFilteredFlat}
                 rowState={rowState}
                 onLeaveArchivedOnly={leaveArchivedOnly}
                 workspaceReady={workspaceReady}
@@ -1406,8 +1490,8 @@ export function WorkspaceBrowser({
                 renderSlot={renderSlot}
                 renderFactorySlot={renderFactorySlot} useContextMenu={useContextMenu}
                 useContextMenuTarget={useContextMenuTarget}
-                workspaces={orderedWorkspaces}
-                ungroupedSessionIds={orderedUngroupedSessionIds}
+                workspaces={tagFilteredWorkspaces}
+                ungroupedSessionIds={tagFilteredUngrouped}
                 workspaceReady={workspaceReady}
                 nestWorkspaces={groupBy === 'workspace-tree'}
                 animationResetKey={`${groupBy}/${orderBy}/${archivedFilter}`}

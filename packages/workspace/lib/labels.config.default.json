@@ -1,0 +1,28 @@
+{
+  "$comment": "Tailwind 400 色系（见 palette.md）：每个标签占一个色相槽位，新增标签从还没用过的槽位里挑。改本文件约 1.5 秒生效：order 决定页签先后，style 按标签名设置 color 与 icon，appearance 为 tint 或 marks。",
+  "order": [
+    "等待中",
+    "运维",
+    "小任务",
+    "实验主线"
+  ],
+  "style": {
+    "等待中": {
+      "color": "#94A3B8",
+      "icon": "◷"
+    },
+    "运维": {
+      "color": "#60A5FA",
+      "icon": "🖥"
+    },
+    "小任务": {
+      "color": "#4ADE80",
+      "icon": "✅"
+    },
+    "实验主线": {
+      "color": "#F87171",
+      "icon": "✴"
+    }
+  },
+  "appearance": "tint"
+}
