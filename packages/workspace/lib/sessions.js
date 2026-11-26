@@ -36,7 +36,11 @@ function meta(home, id) {
   const title = typeof rows.title?.val === 'string' ? rows.title.val : '';
   const subagent = (identity.delegationDepth || 0) > 0 || identity.origin === 'subagent';
   const updatedAt = Number(rows.sessionListMetadata?.val?.lastPromptAt || identity.createdAt || 0);
-  const entry = { mtimeMs: stamp.mtimeMs, size: stamp.size, title, subagent, updatedAt };
+  // 宿主的 blank 口径（sessionListMetadata.blank）：true = 建了会话但一次都没发过言。
+  // 缺失时留 undefined，调用方按「不确定就不隐藏」处理。
+  const metaBlank = rows.sessionListMetadata?.val?.blank;
+  const blank = typeof metaBlank === 'boolean' ? metaBlank : undefined;
+  const entry = { mtimeMs: stamp.mtimeMs, size: stamp.size, title, subagent, blank, updatedAt };
   if (metaCache.size > 4096) metaCache.clear();
   metaCache.set(path, entry);
   return entry;
@@ -84,11 +88,20 @@ export function catalog(home, ids) {
   const pinned = new Set(book.pinned);
   const workspaces = book.titles;
   const visible = [];
+  // 空壳会话：建了但一次都没发过言（宿主 blank=true）且没有标题。
+  // 宿主列表本该靠 blank 把它们藏起来，这里给出权威名单，侧栏据此过滤。
+  const empty = [];
   for (const id of workspaces.keys()) {
     if (!ID.test(id) || archived.has(id)) continue;
     const entry = meta(home, id);
-    if (!entry || entry.subagent || entry.title === '') continue;
+    if (!entry || entry.subagent) continue;
     if (!hasLog(home, id)) continue;
+    if (entry.title === '') {
+      // 有标题 = 有内容；没标题时只有真发过言（blank === false）才算可见。
+      // blank 读不到（undefined）按不可见处理前先保守：宁可显示，不漏掉真会话。
+      if (entry.blank === true) { empty.push(id); continue; }
+      if (entry.blank !== false) { visible.push(id); continue; }
+    }
     visible.push(id);
   }
   // 「整理」视图要按工作区写手动顺序：归属必须覆盖**所有**挂在工作区上的会话，
@@ -102,6 +115,7 @@ export function catalog(home, ids) {
     workspaceOf,
     total: visible.length,
     visible,
+    empty,
     items: [...wanted].map(id => {
       const entry = meta(home, id);
       return {

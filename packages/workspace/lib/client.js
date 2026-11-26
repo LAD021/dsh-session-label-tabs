@@ -2307,7 +2307,7 @@ var import_react4 = require("react");
 var TAGS_ENDPOINT = "/youxia-session-labels/api";
 var ENDPOINT = TAGS_ENDPOINT;
 var SELECTION_KEY = "youxia-session-labels:selected";
-var EMPTY = { tags: [], assignments: {} };
+var EMPTY = { tags: [], assignments: {}, sessions: { empty: [] } };
 var cached = EMPTY;
 function readSelection() {
   try {
@@ -2353,7 +2353,11 @@ function useTags() {
         if (!response.ok) return;
         const value = await response.json();
         if (!alive || !Array.isArray(value.tags)) return;
-        cached = { tags: value.tags, assignments: value.assignments ?? {} };
+        cached = {
+          tags: value.tags,
+          assignments: value.assignments ?? {},
+          sessions: { empty: value.sessions?.empty ?? [] }
+        };
         setSnapshot(cached);
       } catch {
       }
@@ -3388,10 +3392,18 @@ function WorkspaceBrowser({
   const workspaceReady = workspacePhase === "ready" && workspaceStreamState !== "loading";
   const mainSessionId2 = Object.values(list.byId).find((session) => (session.retainedBy.mainView ?? 0) > 0)?.id;
   const currentBlank = mainSessionId2 !== void 0 && list.byId[mainSessionId2]?.blank === true ? mainSessionId2 : void 0;
+  const emptySessionIds = (0, import_react7.useMemo)(
+    () => new Set(tagSnapshot.sessions?.empty ?? []),
+    [tagSnapshot]
+  );
+  const dropEmpty = (0, import_react7.useMemo)(
+    () => (ids) => ids.filter((id) => id === currentBlank || !emptySessionIds.has(id)),
+    [currentBlank, emptySessionIds]
+  );
   const ungroupedMemberIds = (0, import_react7.useMemo)(() => {
     const accounted = new Set(workspaces.flatMap((workspace) => workspace.sessionIds));
-    return list.ids.filter((id) => list.byId[id] !== void 0 && !accounted.has(id));
-  }, [list, workspaces]);
+    return dropEmpty(list.ids.filter((id) => list.byId[id] !== void 0 && !accounted.has(id)));
+  }, [dropEmpty, list, workspaces]);
   const orderState = (0, import_react7.useMemo)(
     () => ({ pinnedSessionIds, archivedSessionIds }),
     [archivedSessionIds, pinnedSessionIds]
@@ -3419,9 +3431,9 @@ function WorkspaceBrowser({
     () => ({ ...orderState, archivedFilter }),
     [orderState, archivedFilter]
   );
-  const flatMemberIds = (0, import_react7.useMemo)(() => sessionMemberIds(list), [list]);
+  const flatMemberIds = (0, import_react7.useMemo)(() => dropEmpty(sessionMemberIds(list)), [dropEmpty, list]);
   const orderedWorkspaces = (0, import_react7.useMemo)(() => workspaces.map((workspace) => {
-    const memberIds = workspace.sessionIds;
+    const memberIds = dropEmpty(workspace.sessionIds);
     const baseOrder = orderBy === "smart" ? smartOrder(memberIds) : orderBy === "updated" ? orderByRecency(memberIds, list.byId) : reconcileManualOrder(memberIds, sessionOrderByAccount[workspace.workspaceId], list.byId, orderState);
     return {
       ...workspace,
@@ -3430,7 +3442,7 @@ function WorkspaceBrowser({
         currentBlank !== void 0 && memberIds.includes(currentBlank) ? currentBlank : void 0
       )
     };
-  }), [currentBlank, list.byId, orderBy, orderState, sessionOrderByAccount, workspaces]);
+  }), [currentBlank, dropEmpty, list.byId, orderBy, orderState, sessionOrderByAccount, workspaces]);
   const orderedUngroupedSessionIds = (0, import_react7.useMemo)(() => {
     const baseOrder = orderBy === "smart" ? smartOrder(ungroupedMemberIds) : orderBy === "updated" ? orderByRecency(ungroupedMemberIds, list.byId) : reconcileManualOrder(ungroupedMemberIds, sessionOrderByAccount[UNGROUPED_KEY], list.byId, orderState);
     return pinCurrentBlank(
@@ -3468,8 +3480,9 @@ function WorkspaceBrowser({
     const session = list.byId[sessionId];
     if (session === void 0 || session.blank) return false;
     if (session.origin === "subagent") return false;
+    if (emptySessionIds.has(sessionId)) return false;
     return !archivedSessionIds.includes(sessionId);
-  }), [archivedSessionIds, list]);
+  }), [archivedSessionIds, emptySessionIds, list]);
   const activeSessionOrders = (0, import_react7.useMemo)(() => Object.fromEntries([
     ...orderedWorkspaces.map((workspace) => [workspace.workspaceId, workspace.sessionIds]),
     [UNGROUPED_KEY, orderedUngroupedSessionIds],

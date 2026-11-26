@@ -1010,10 +1010,24 @@ export function WorkspaceBrowser({
   const currentBlank = mainSessionId !== undefined && list.byId[mainSessionId]?.blank === true
     ? mainSessionId
     : undefined
+  /**
+   * 空壳会话（建过但一次都没发过言）不进列表。宿主的 blank 口径在这类会话上
+   * 没能传到客户端，列表会把它们当普通行画成「未命名」；这里用标签服务给出的
+   * 权威名单兜底。当前正在新建的那条空会话永远保留，否则没法开新对话。
+   */
+  const emptySessionIds = useMemo(
+    () => new Set(tagSnapshot.sessions?.empty ?? []),
+    [tagSnapshot],
+  )
+  const dropEmpty = useMemo(
+    () => (ids: readonly SessionId[]): SessionId[] =>
+      ids.filter(id => id === currentBlank || !emptySessionIds.has(id)),
+    [currentBlank, emptySessionIds],
+  )
   const ungroupedMemberIds = useMemo(() => {
     const accounted = new Set(workspaces.flatMap(workspace => workspace.sessionIds))
-    return list.ids.filter(id => list.byId[id] !== undefined && !accounted.has(id))
-  }, [list, workspaces])
+    return dropEmpty(list.ids.filter(id => list.byId[id] !== undefined && !accounted.has(id)))
+  }, [dropEmpty, list, workspaces])
   const orderState = useMemo(
     () => ({ pinnedSessionIds, archivedSessionIds }),
     [archivedSessionIds, pinnedSessionIds],
@@ -1047,9 +1061,9 @@ export function WorkspaceBrowser({
     () => ({ ...orderState, archivedFilter }),
     [orderState, archivedFilter],
   )
-  const flatMemberIds = useMemo(() => sessionMemberIds(list), [list])
+  const flatMemberIds = useMemo(() => dropEmpty(sessionMemberIds(list)), [dropEmpty, list])
   const orderedWorkspaces = useMemo(() => workspaces.map((workspace) => {
-    const memberIds = workspace.sessionIds
+    const memberIds = dropEmpty(workspace.sessionIds)
     const baseOrder = orderBy === 'smart'
       ? smartOrder(memberIds)
       : orderBy === 'updated'
@@ -1062,7 +1076,7 @@ export function WorkspaceBrowser({
         currentBlank !== undefined && memberIds.includes(currentBlank) ? currentBlank : undefined,
       ),
     }
-  }), [currentBlank, list.byId, orderBy, orderState, sessionOrderByAccount, workspaces])
+  }), [currentBlank, dropEmpty, list.byId, orderBy, orderState, sessionOrderByAccount, workspaces])
   const orderedUngroupedSessionIds = useMemo(() => {
     const baseOrder = orderBy === 'smart'
       ? smartOrder(ungroupedMemberIds)
@@ -1111,8 +1125,9 @@ export function WorkspaceBrowser({
     const session = list.byId[sessionId]
     if (session === undefined || session.blank) return false
     if (session.origin === 'subagent') return false
+    if (emptySessionIds.has(sessionId)) return false
     return !archivedSessionIds.includes(sessionId)
-  }), [archivedSessionIds, list])
+  }), [archivedSessionIds, emptySessionIds, list])
   const activeSessionOrders = useMemo<Readonly<Record<string, readonly SessionId[]>>>(() => Object.fromEntries([
     ...orderedWorkspaces.map(workspace => [workspace.workspaceId, workspace.sessionIds] as const),
     [UNGROUPED_KEY, orderedUngroupedSessionIds] as const,
