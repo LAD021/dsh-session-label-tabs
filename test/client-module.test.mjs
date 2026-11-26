@@ -87,3 +87,31 @@ test('freshSessions 只返回比上一轮新出现的 id', async () => {
   assert.deepEqual(fresh(null, ['x']), [], '没有基准集合时不瞎标');
   assert.deepEqual(fresh(new Set(['a']), undefined), []);
 });
+test('tidyOrders：置顶不写、普通按时间倒序在前、等待中沉底', async () => {
+  const module = await load();
+  const snapshot = {
+    ids: ['s-old', 's-new', 's-pin', 's-wait-new', 's-wait-old', 's-other-ws', 's-blank'],
+    byId: {
+      's-old': { updatedAt: 100 },
+      's-new': { updatedAt: 300 },
+      's-pin': { updatedAt: 900 },
+      's-wait-new': { updatedAt: 200 },
+      's-wait-old': { updatedAt: 50 },
+      's-other-ws': { updatedAt: 400 },
+      's-blank': { updatedAt: 999, blank: true },
+    },
+  };
+  const orders = module.tidyOrders(snapshot, {
+    pinned: new Set(['s-pin']),
+    waiting: new Set(['s-wait-new', 's-wait-old']),
+    workspaceOf: {
+      's-old': 'w1', 's-new': 'w1', 's-pin': 'w1',
+      's-wait-new': 'w1', 's-wait-old': 'w1', 's-other-ws': 'w2',
+    },
+  });
+  assert.deepEqual([...orders.w1], ['s-new', 's-old', 's-wait-new', 's-wait-old'], '普通按时间倒序在前，等待中按时间倒序沉底，置顶不进手动顺序');
+  assert.deepEqual([...orders.w2], ['s-other-ws'], '别的工区各自排各自的');
+  assert.ok(!('w1' in orders) === false);
+  assert.equal(orders.w1.includes('s-pin'), false, '置顶交给宿主放最前');
+  assert.equal(orders.w1.includes('s-blank'), false, '空白会话不参与排序');
+});

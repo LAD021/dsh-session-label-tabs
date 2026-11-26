@@ -26,6 +26,31 @@ window.__ModuleLoader__.load({
     const filterActive = f => f.untagged || f.ids.length > 0;
     // 新会话自动跟随当前标签：只有单标签筛选才有唯一目标；多选 / 未打标 / 全部不跟。
     const followTarget = filter => (!filter.untagged && filter.ids.length === 1) ? filter.ids[0] : null;
+    /**
+     * 「整理」视图的顺序：置顶由宿主自己排在前面，这里只排后面两段——
+     * 普通会话（按时间倒序）在前，带「等待中」标签的会话（同样时间倒序）沉底。
+     * @returns {Record<string, string[]>} 工作区 id → 该工作区的会话 id 顺序
+     */
+    function tidyOrders(snapshot, { pinned = new Set(), waiting = new Set(), workspaceOf = {} } = {}) {
+      if (!snapshot || !Array.isArray(snapshot.ids) || !snapshot.byId) return {};
+      const buckets = new Map();
+      for (const id of snapshot.ids) {
+        const summary = snapshot.byId[id];
+        if (!summary || summary.blank) continue;      // 空白新会话由宿主钉在首位，不参与排序
+        if (pinned.has(id)) continue;                  // 置顶由宿主自己放前面，写进手动顺序会把它挤下去
+        const workspaceId = workspaceOf[id];
+        if (typeof workspaceId !== 'string' || workspaceId === '') continue;
+        if (!buckets.has(workspaceId)) buckets.set(workspaceId, { ordinary: [], waiting: [] });
+        const bucket = buckets.get(workspaceId);
+        (waiting.has(id) ? bucket.waiting : bucket.ordinary).push({ id, at: Number(summary.updatedAt) || 0 });
+      }
+      const byRecency = (left, right) => right.at - left.at || (left.id < right.id ? -1 : 1);
+      const orders = {};
+      for (const [workspaceId, bucket] of buckets) {
+        orders[workspaceId] = [...bucket.ordinary.sort(byRecency), ...bucket.waiting.sort(byRecency)].map(entry => entry.id);
+      }
+      return orders;
+    }
     // 比对「上一轮见过的 id」，返回这一轮新出现的会话 id。
     function freshSessions(seen, ids) {
       // 不写 instanceof Set：客户端和测试跑在不同 realm，跨域 Set 认不出来。
@@ -100,7 +125,7 @@ window.__ModuleLoader__.load({
 `;
     return {
       // Exposed pure helpers permit regression tests without a browser or private APIs.
-      matches, filterSnapshot, protectOrder, filterSearch, sessionRows, followTarget, freshSessions,
+      matches, filterSnapshot, protectOrder, filterSearch, sessionRows, followTarget, freshSessions, tidyOrders,
       inject: ['slots', 'contextMenus', 'uiWorkspace'],
       apply(ctx) {
         let alive = true, reading, requestSerial = 0, timer;
@@ -111,6 +136,8 @@ window.__ModuleLoader__.load({
         const hover = source(null);
         // 新会话自动沿用到当前标签：默认开，用户可在设置里关。
         const follow = source(true);
+        // 「整理」视图：置顶在前、普通居中、带「等待中」标签的沉底，各段按时间倒序。默认关。
+        const tidy = source(false);
         const updateUI = patch => {
           const previous = ui.getSnapshot();
           if (Object.keys(patch).some(key => previous[key] !== patch[key])) ui.set({ ...previous, ...patch });
@@ -142,9 +169,20 @@ window.__ModuleLoader__.load({
         }
         function setFilter(next) {
           filter.set(next);
+          // 选了任何标签/未打标就等于离开「整理」视图：整理只服务「全部」。
+          if (next.ids.length || next.untagged) setTidy(false);
           try { window.localStorage.setItem(NS + ':filter', JSON.stringify(next)); } catch { /* private browsing */ }
         }
+        function readTidy() {
+          try { return window.localStorage.getItem(NS + ':tidy') === '1'; } catch { return false; }
+        }
+        function setTidy(value) {
+          if (tidy.getSnapshot() === value) return;
+          tidy.set(value);
+          try { window.localStorage.setItem(NS + ':tidy', value ? '1' : '0'); } catch { /* private browsing */ }
+        }
         follow.set(readFollow());
+        tidy.set(readTidy());
         try {
           const saved = readSaved();
           if (Array.isArray(saved?.ids) && saved.ids.every(id => typeof id === 'string') && ['any', 'all'].includes(saved.mode)) filter.set({ ids: saved.ids, mode: saved.mode, untagged: saved.untagged === true });
@@ -246,7 +284,8 @@ window.__ModuleLoader__.load({
             h('div', { className: 'yxsl-lead' },
               h('p', { className: 'yxsl-muted' }, '用标签整理会话。右键会话 → 标签即可打标；同一会话可拥有多个标签。'),
               h('p', { className: 'yxsl-muted' }, '删除标签只移除标签及其关联，不删除会话。数据保存在本机 Host，卸载后保留；不会发送到第三方。'),
-              h('p', { className: 'yxsl-muted' }, '统计口径：只算「绑定到已注册工作区 + 未归档 + 非子智能体 + 有标题」的会话；空会话与已归档会话不计入角标，也不出现在按标签的视图里。')),
+              h('p', { className: 'yxsl-muted' }, '统计口径：只算「绑定到已注册工作区 + 未归档 + 非子智能体 + 有标题」的会话；空会话与已归档会话不计入角标，也不出现在按标签的视图里。'),
+              h('p', { className: 'yxsl-muted' }, '「整理」页签：置顶在最前，普通会话按时间倒序居中，带「等待中」标签的会话沉底。它通过宿主的「手动排序」实现，激活期间拖拽排序会被覆盖；再点一次恢复「最近更新」。')),
             status.error && h('div', { className: 'yxsl-error', role: 'alert' }, status.error, ' ', h('button', { className: 'yxsl-btn', onClick: refresh }, '重试')),
             h('div', { className: 'yxsl-field' },
               h('label', { className: 'yxsl-fieldhead' }, h('span', { className: 'yxsl-label' }, '会话显示方式'),
@@ -423,7 +462,7 @@ window.__ModuleLoader__.load({
                   const archived = React.useMemo(() => new Set(catalog.archived || []), [catalog.archived]);
                   const allOn = !f.untagged && f.ids.length === 0;
                   const oneOn = id => !f.untagged && f.ids.length === 1 && f.ids[0] === id;
-                  const previewOf = key => key === '__all'
+                  const previewOf = key => key === '__all' || key === '__tidy'
                     ? { ids: [], mode: 'any', untagged: false }
                     : key === '__untagged'
                       ? { ids: [], mode: 'any', untagged: true }
@@ -440,20 +479,33 @@ window.__ModuleLoader__.load({
                     }
                     const total = Number(catalog.total || 0);
                     map.set('__all', total);
+                    map.set('__tidy', total);
                     map.set('__untagged', Math.max(0, total - tagged));
                     return map;
                   }, [state.assignments, visible, catalog.total]);
+                  // 「整理」页签不是筛选而是排序开关：点开=全部会话按 置顶→普通→等待中 排。
+                  const tidyOn = useSource(tidy) && allOn;
                   const entries = [
-                    { key: '__all', name: '全部', tint: 'var(--dsw-alias-label-primary,currentColor)', icon: '', active: allOn },
+                    { key: '__all', name: '全部', tint: 'var(--dsw-alias-label-primary,currentColor)', icon: '', active: allOn && !tidyOn },
+                    { key: '__tidy', name: '整理', tint: 'var(--dsw-alias-label-secondary,#8e8e93)', icon: '⇅', active: tidyOn },
                     { key: '__untagged', name: '未打标', tint: 'var(--dsw-alias-label-tertiary,#888)', icon: '', active: f.untagged === true },
                   ];
                   for (const tag of state.tags) entries.push({ key: tag.id, name: tag.name, tint: tone(tag.color), icon: tag.icon || '', active: oneOn(tag.id) });
                   const glyph = entry => entry.icon
                     ? h('span', { className: 'yxsl-railicon', style: { color: entry.tint } }, entry.icon)
                     : h('span', { className: 'yxsl-raildot', style: { '--tag': entry.tint } });
-                  const commit = entry => setFilter(entry.active && entry.key !== '__all'
-                    ? { ids: [], mode: 'any', untagged: false }
-                    : previewOf(entry.key));
+                  const commit = entry => {
+                    if (entry.key === '__tidy') {
+                      if (tidyOn) { setTidy(false); return; }
+                      setFilter({ ids: [], mode: 'any', untagged: false });
+                      setTidy(true);
+                      return;
+                    }
+                    if (entry.key !== '__all') setTidy(false);
+                    setFilter(entry.active && entry.key !== '__all'
+                      ? { ids: [], mode: 'any', untagged: false }
+                      : previewOf(entry.key));
+                  };
                   const railRows = entries.map(entry => h('button', {
                     key: 'r:' + entry.key, type: 'button', title: entry.name, 'aria-pressed': entry.active,
                     className: 'yxsl-railitem' + (entry.active ? ' is-on' : ''), style: { '--tag': entry.tint },
@@ -505,6 +557,39 @@ window.__ModuleLoader__.load({
                         .then(ok => { if (ok) ctx.contextMenus.notify('新会话已自动打上「' + tag.name + '」'); });
                     }
                   }, [rawSnapshot, following, f, state.tags]);
+                  // 「整理」视图：把 置顶→普通(时间倒序)→等待中(时间倒序) 的顺序写进宿主的
+                  // 手动排序。宿主在「最近更新」模式下只按 updatedAt 排，插件没有别的口子改顺序，
+                  // 所以这里用 setSessionOrder；退出视图时用 setOrderBy('updated') 还原。
+                  const tidyOn = useSource(tidy) && !f.untagged && f.ids.length === 0;
+                  const pinned = React.useMemo(() => new Set(catalog.pinned || []), [catalog.pinned]);
+                  const workspaceOf = catalog.workspaceOf;
+                  const waiting = React.useMemo(() => {
+                    const tag = state.tags.find(item => item.name.trim() === '等待中');
+                    const set = new Set();
+                    if (!tag) return set;
+                    for (const [sessionId, ids] of Object.entries(state.assignments || {})) {
+                      if (ids.includes(tag.id)) set.add(sessionId);
+                    }
+                    return set;
+                  }, [state.tags, state.assignments]);
+                  const writtenOrder = React.useRef('');
+                  React.useEffect(() => {
+                    const bridge = props.actions;
+                    if (!tidyOn) {
+                      if (!writtenOrder.current) return;
+                      writtenOrder.current = '';
+                      if (typeof bridge?.setOrderBy === 'function') bridge.setOrderBy('updated', {});
+                      return;
+                    }
+                    // 服务端还没给 pinned/workspaceOf（旧版本）就不动，免得把置顶挤到后面。
+                    if (!rawSnapshot || !Array.isArray(catalog.pinned) || !workspaceOf) return;
+                    if (typeof bridge?.setSessionOrder !== 'function') return;
+                    const orders = tidyOrders(rawSnapshot, { pinned, waiting, workspaceOf });
+                    const serialized = JSON.stringify(orders);
+                    if (serialized === writtenOrder.current) return;
+                    writtenOrder.current = serialized;
+                    for (const [workspaceId, order] of Object.entries(orders)) bridge.setSessionOrder(workspaceId, order, {});
+                  }, [tidyOn, rawSnapshot, catalog.pinned, workspaceOf, pinned, waiting, props.actions]);
                   // HOTFIX 2026-11-25: 旧实现把 useSessions + useMemo 塞进 useCallback，
                   // 宿主调用时等于 Hook 套 Hook；dsh 0.2.2-rc.5 上会拿到空快照，把原生列表清空。
                   // 现在改为：顶层只取一次原始快照（rawSnapshot），过滤结果用 useMemo 算好，

@@ -110,6 +110,21 @@ CLI：`node scripts/labels.mjs rename <id|this> 新标题`、`... archive <id>`�
   - 同时段在别处新建的会话也可能被带上标签——介意就把开关关掉。
 - 开关存在 `localStorage` 的 `youxia-session-labels:follow`。
 
+## 「整理」视图（置顶 → 普通 → 等待中）
+
+页签条多一个 **⇅ 整理**：点开时按下面三段排序，每段内部按最近活动时间倒序。
+
+```
+置顶会话
+普通会话（时间倒序）
+带「等待中」标签的会话（时间倒序）
+```
+
+- 置顶那一段由宿主自己排，插件不碰（写进手动顺序反而会把置顶挤下去）。
+- 实现方式是宿主的「手动排序」：插件对每个工作区调用 `actions.setSessionOrder(workspaceId, order)`；退出时调用 `actions.setOrderBy('updated')` 恢复「最近更新」。
+- 因此**激活期间拖拽排序会被下一次刷新覆盖**；不需要时再点一下 ⇅ 或点任意标签即可退出。
+- 选任何标签/未打标会自动退出「整理」：它只服务「全部」。
+
 ## HTTP API
 
 标签服务器在 `/youxia-session-labels/api`（仅 owner 可调，JSON）：
