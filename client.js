@@ -8,6 +8,11 @@ window.__ModuleLoader__.load({
     const COLORS = ['#FF3B30', '#FF9500', '#C8960A', '#34C759', '#32ADE6', '#007AFF', '#AF52DE', '#FF2D55', '#A2845E', '#6E6E73'];
     const COLOR_NAMES = ['红色', '橙色', '黄色', '绿色', '青色', '蓝色', '紫色', '粉色', '棕色', '灰色'];
     const tone = color => String(color).toUpperCase() === '#8E8E93' ? '#6E6E73' : color;
+    // 「智能排序」自己的图标：三条递减横线（排序）+ 右上角星（智能）。
+    const SMART_SORT_ICON = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">'
+      + '<path d="M3 6h11M3 12h8M3 18h5"/>'
+      + '<path d="M18.5 3.2l1 2.6 2.6 1-2.6 1-1 2.6-1-2.6-2.6-1 2.6-1z" fill="currentColor" stroke="none"/>'
+      + '</svg>';
     const EMPTY = { revision: -1, tags: [], assignments: {}, appearance: 'tint' };
     const own = (value, key) => Object.prototype.hasOwnProperty.call(value, key);
     const idsFor = (state, id) => own(state.assignments, id) ? state.assignments[id] : [];
@@ -205,6 +210,11 @@ window.__ModuleLoader__.load({
               else for (const child of [...node.childNodes]) swap(child);
             };
             swap(clone);
+            // 换成自己的图标，并去掉从「最近更新」抄来的时钟图标与勾选态。
+            const borrowed = clone.querySelector('svg');
+            if (borrowed) borrowed.outerHTML = SMART_SORT_ICON;
+            clone.classList.remove(...[...clone.classList].filter(token => token.includes('_selected')));
+            clone.querySelector('svg[class*="_check"]')?.remove();
             clone.setAttribute('data-yxsl-smart-sort', '1');
             clone.addEventListener('click', event => {
               event.preventDefault();
