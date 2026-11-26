@@ -139,17 +139,17 @@ test('悬停页签弹出所有标签名；划到某个标签，会话列表实�
   const tree = render(Browser(props));
   const railButtons = [];
   walk(tree, node => { if (String(node?.className || '').includes('yxsl-railitem')) railButtons.push(node); });
-  assert.equal(railButtons.length, 5, '页签条应有 全部/整理/未打标/等待中/小任务 五项');
+  assert.equal(railButtons.length, 4, '页签条应有 全部/未打标/等待中/小任务 四项');
 
   const flyRows = [];
   walk(tree, node => { if (String(node?.className || '').includes('yxsl-railflyitem')) flyRows.push(node); });
-  assert.equal(flyRows.length, 5, '悬停区应列出全部五项标签名');
+  assert.equal(flyRows.length, 4, '悬停区应列出全部四项标签名');
   const flyNames = flyRows.map(node => {
     const name = node.children.find(c => String(c?.className || '').includes('yxsl-railflyname'));
     const text = name?.children;
     return Array.isArray(text) ? text.flat().join('') : String(text);
   });
-  assert.deepEqual(flyNames, ['全部', '整理', '未打标', '等待中', '小任务']);
+  assert.deepEqual(flyNames, ['全部', '未打标', '等待中', '小任务']);
 
   // 计数只算未归档：session-a 已归档，所以「等待中」只剩 1 条
   const counts = {};
@@ -159,7 +159,7 @@ test('悬停页签弹出所有标签名；划到某个标签，会话列表实�
     const label = Array.isArray(name?.children) ? name.children.flat().join('') : String(name?.children);
     if (count) counts[label] = Array.isArray(count.children) ? count.children.flat().join('') : String(count.children);
   });
-  assert.deepEqual(counts, { 全部: '2', 整理: '2', 未打标: '1', 等待中: '1', 小任务: '1' }, '计数应当是未归档的会话数；未打标 = 总数 - 已打标');
+  assert.deepEqual(counts, { 全部: '2', 未打标: '1', 等待中: '1', 小任务: '1' }, '计数应当是未归档的会话数；未打标 = 总数 - 已打标');
 
   // 未悬停时，原生列表拿到的是全部会话
   assert.deepEqual(passed.useSessions(v => v).ids, ['session-a', 'session-b']);

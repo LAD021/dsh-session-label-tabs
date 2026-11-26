@@ -27,7 +27,7 @@ window.__ModuleLoader__.load({
     // 新会话自动跟随当前标签：只有单标签筛选才有唯一目标；多选 / 未打标 / 全部不跟。
     const followTarget = filter => (!filter.untagged && filter.ids.length === 1) ? filter.ids[0] : null;
     /**
-     * 「整理」视图的顺序：置顶由宿主自己排在前面，这里只排后面两段——
+     * 智能排序的顺序：置顶由宿主自己排在前面，这里只排后面两段——
      * 普通会话（按时间正序，久未动的在前）在上，带「等待中」标签的会话（同样正序）沉底。
      * @returns {Record<string, string[]>} 工作区 id → 该工作区的会话 id 顺序
      */
@@ -137,7 +137,7 @@ window.__ModuleLoader__.load({
         const hover = source(null);
         // 新会话自动沿用到当前标签：默认开，用户可在设置里关。
         const follow = source(true);
-        // 「整理」视图：置顶在前、普通居中、带「等待中」标签的沉底，各段按时间倒序。默认关。
+        // 智能排序：置顶在前、普通居中、带「等待中」标签的沉底，各段按最近活动时间正序。默认关。
         const tidy = source(false);
         const updateUI = patch => {
           const previous = ui.getSnapshot();
@@ -170,7 +170,7 @@ window.__ModuleLoader__.load({
         }
         function setFilter(next) {
           filter.set(next);
-          // 选了任何标签/未打标就等于离开「整理」视图：整理只服务「全部」。
+          // 选了任何标签/未打标就等于离开智能排序：它只服务「全部」。
           if (next.ids.length || next.untagged) setTidy(false);
           try { window.localStorage.setItem(NS + ':filter', JSON.stringify(next)); } catch { /* private browsing */ }
         }
@@ -181,6 +181,51 @@ window.__ModuleLoader__.load({
           if (tidy.getSnapshot() === value) return;
           tidy.set(value);
           try { window.localStorage.setItem(NS + ':tidy', value ? '1' : '0'); } catch { /* private browsing */ }
+        }
+        /**
+         * 宿主的「排序方式」菜单是写死的两项（手动 / 最近更新），没有插槽。
+         * 这里用 MutationObserver 在菜单弹出时把「智能排序」插到「最近更新」后面；
+         * 选它 = 打开智能排序，选原生两项 = 关掉。
+         */
+        function mountSmartSortMenuItem(t) {
+          if (typeof document === 'undefined' || !document.body || typeof MutationObserver !== 'function') return () => {};
+          const marked = new WeakSet();
+          const isMenuItem = el => el && el.getAttribute && (el.getAttribute('role') === 'menuitem' || el.getAttribute('data-menu-item') !== null);
+          const find = text => [...document.querySelectorAll('[role="menuitem"], [data-menu-item]')]
+            .find(el => (el.textContent || '').trim() === text);
+          const decorate = () => {
+            const updated = find(t.updated);
+            if (!updated) return;
+            // 菜单重渲染会带走我们插入的节点：以「当前 DOM 里还有没有」为准，而不是记在原节点上。
+            if (updated.nextElementSibling?.hasAttribute?.('data-yxsl-smart-sort')) return;
+            if (updated.parentElement?.querySelector?.('[data-yxsl-smart-sort]')) return;
+            const clone = updated.cloneNode(true);
+            const swap = node => {
+              if (node.nodeType === 3 && node.nodeValue.includes(t.updated)) node.nodeValue = node.nodeValue.replace(t.updated, t.smart);
+              else for (const child of [...node.childNodes]) swap(child);
+            };
+            swap(clone);
+            clone.setAttribute('data-yxsl-smart-sort', '1');
+            clone.addEventListener('click', event => {
+              event.preventDefault();
+              event.stopPropagation();
+              setFilter({ ids: [], mode: 'any', untagged: false });
+              setTidy(true);
+            }, true);
+            updated.after(clone);
+          };
+          const observer = new MutationObserver(() => { try { decorate(); } catch { /* 菜单结构变了就当没有 */ } });
+          observer.observe(document.body, { childList: true, subtree: true });
+          // 用户选原生的「最近更新 / 手动」= 退出智能排序
+          const onPick = event => {
+            const item = event.target?.closest?.('[role="menuitem"], [data-menu-item]');
+            if (!item) return;
+            const text = (item.textContent || '').trim();
+            // 宿主的中文文案是「手动排序」「最近更新」；英文版按前缀匹配同样能命中。
+            if (text.startsWith(t.updated) || text.startsWith(t.manual) || /^(Manual|Updated)/i.test(text)) setTidy(false);
+          };
+          document.addEventListener('click', onPick, true);
+          return () => { observer.disconnect(); document.removeEventListener('click', onPick, true); };
         }
         follow.set(readFollow());
         tidy.set(readTidy());
@@ -286,7 +331,7 @@ window.__ModuleLoader__.load({
               h('p', { className: 'yxsl-muted' }, '用标签整理会话。右键会话 → 标签即可打标；同一会话可拥有多个标签。'),
               h('p', { className: 'yxsl-muted' }, '删除标签只移除标签及其关联，不删除会话。数据保存在本机 Host，卸载后保留；不会发送到第三方。'),
               h('p', { className: 'yxsl-muted' }, '统计口径：只算「绑定到已注册工作区 + 未归档 + 非子智能体 + 有标题」的会话；空会话与已归档会话不计入角标，也不出现在按标签的视图里。'),
-              h('p', { className: 'yxsl-muted' }, '「整理」页签：给「久未回复」用的——置顶在最前，普通会话按最近活动时间正序（越久没动越靠上）居中，带「等待中」标签的会话沉底。它通过宿主的「手动排序」实现，激活期间禁用拖拽；再点一次恢复「最近更新」。')),
+              h('p', { className: 'yxsl-muted' }, '智能排序（视图选项 → 排序方式 → 智能排序）：给「久未回复」用的——置顶在最前，普通会话按最近活动时间正序（越久没动越靠上）居中，带「等待中」标签的会话沉底。激活期间禁用拖拽；改回「最近更新」或「手动排序」即退出。')),
             status.error && h('div', { className: 'yxsl-error', role: 'alert' }, status.error, ' ', h('button', { className: 'yxsl-btn', onClick: refresh }, '重试')),
             h('div', { className: 'yxsl-field' },
               h('label', { className: 'yxsl-fieldhead' }, h('span', { className: 'yxsl-label' }, '会话显示方式'),
@@ -463,7 +508,7 @@ window.__ModuleLoader__.load({
                   const archived = React.useMemo(() => new Set(catalog.archived || []), [catalog.archived]);
                   const allOn = !f.untagged && f.ids.length === 0;
                   const oneOn = id => !f.untagged && f.ids.length === 1 && f.ids[0] === id;
-                  const previewOf = key => key === '__all' || key === '__tidy'
+                  const previewOf = key => key === '__all'
                     ? { ids: [], mode: 'any', untagged: false }
                     : key === '__untagged'
                       ? { ids: [], mode: 'any', untagged: true }
@@ -480,15 +525,11 @@ window.__ModuleLoader__.load({
                     }
                     const total = Number(catalog.total || 0);
                     map.set('__all', total);
-                    map.set('__tidy', total);
                     map.set('__untagged', Math.max(0, total - tagged));
                     return map;
                   }, [state.assignments, visible, catalog.total]);
-                  // 「整理」页签不是筛选而是排序开关：点开=全部会话按 置顶→普通→等待中 排。
-                  const tidyOn = useSource(tidy) && allOn;
                   const entries = [
-                    { key: '__all', name: '全部', tint: 'var(--dsw-alias-label-primary,currentColor)', icon: '🗂', active: allOn && !tidyOn },
-                    { key: '__tidy', name: '整理', tint: 'var(--dsw-alias-label-secondary,#8e8e93)', icon: '⇅', active: tidyOn },
+                    { key: '__all', name: '全部', tint: 'var(--dsw-alias-label-primary,currentColor)', icon: '🗂', active: allOn },
                     { key: '__untagged', name: '未打标', tint: 'var(--dsw-alias-label-tertiary,#888)', icon: '○', active: f.untagged === true },
                   ];
                   for (const tag of state.tags) entries.push({ key: tag.id, name: tag.name, tint: tone(tag.color), icon: tag.icon || '', active: oneOn(tag.id) });
@@ -496,12 +537,6 @@ window.__ModuleLoader__.load({
                     ? h('span', { className: 'yxsl-railicon', style: { color: entry.tint } }, entry.icon)
                     : h('span', { className: 'yxsl-raildot', style: { '--tag': entry.tint } });
                   const commit = entry => {
-                    if (entry.key === '__tidy') {
-                      if (tidyOn) { setTidy(false); return; }
-                      setFilter({ ids: [], mode: 'any', untagged: false });
-                      setTidy(true);
-                      return;
-                    }
                     if (entry.key !== '__all') setTidy(false);
                     setFilter(entry.active && entry.key !== '__all'
                       ? { ids: [], mode: 'any', untagged: false }
@@ -558,7 +593,7 @@ window.__ModuleLoader__.load({
                         .then(ok => { if (ok) ctx.contextMenus.notify('新会话已自动打上「' + tag.name + '」'); });
                     }
                   }, [rawSnapshot, following, f, state.tags]);
-                  // 「整理」视图：把 置顶→普通(时间倒序)→等待中(时间倒序) 的顺序写进宿主的
+                  // 智能排序：把 置顶→普通(旧→新)→等待中(旧→新) 的顺序写进宿主的
                   // 手动排序。宿主在「最近更新」模式下只按 updatedAt 排，插件没有别的口子改顺序，
                   // 所以这里用 setSessionOrder；退出视图时用 setOrderBy('updated') 还原。
                   const tidyOn = useSource(tidy) && !f.untagged && f.ids.length === 0;
@@ -574,13 +609,27 @@ window.__ModuleLoader__.load({
                     return set;
                   }, [state.tags, state.assignments]);
                   const writtenOrder = React.useRef('');
+                  const savedManual = React.useRef(null);
+                  const readViewStore = () => {
+                    try { return JSON.parse(window.localStorage.getItem('dsh.workspace.view.v5') || '{}'); }
+                    catch { return {}; }
+                  };
                   React.useEffect(() => {
                     const bridge = props.actions;
                     if (!tidyOn) {
                       if (!writtenOrder.current) return;
                       writtenOrder.current = '';
-                      if (typeof bridge?.setOrderBy === 'function') bridge.setOrderBy('updated', {});
+                      if (typeof bridge?.setOrderBy !== 'function') return;
+                      // 退出时还原本来的排序方式：用户原本有手动顺序就复原，否则回「最近更新」。
+                      const before = savedManual.current;
+                      savedManual.current = null;
+                      if (before && Object.keys(before).length) bridge.setOrderBy('manual', before);
+                      else bridge.setOrderBy('updated', {});
                       return;
+                    }
+                    if (savedManual.current === null) {
+                      const store = readViewStore();
+                      savedManual.current = store.orderBy === 'manual' ? (store.sessionOrderByAccount || {}) : {};
                     }
                     // 服务端还没给 pinned/workspaceOf（旧版本）就不动，免得把置顶挤到后面。
                     if (!rawSnapshot || !Array.isArray(catalog.pinned) || !workspaceOf) return;
@@ -606,8 +655,8 @@ window.__ModuleLoader__.load({
                     selector(filteredSnapshot || rawSnapshot), [filteredSnapshot, rawSnapshot]);
                   // The native browser persists reconciled manual orders. Never save
                   // a filtered subset as the user's complete order or allow partial drag sorting.
-                  // 整理模式下还要掐掉宿主的「同步顺序」：它会按自己算的顺序再持久化一次，
-                  // 把插件写的顺序冲掉（表现为点了整理但顺序没变）。
+                  // 智能排序下还要掐掉宿主的「同步顺序」：它会按自己算的顺序再持久化一次，
+                  // 把插件写的顺序冲掉（表现为选了智能排序但顺序没变）。
                   const actions = React.useMemo(() => {
                     const base = protectOrder(props.actions, active);
                     if (!tidyOn) return base;
@@ -615,7 +664,7 @@ window.__ModuleLoader__.load({
                   }, [props.actions, active, tidyOn]);
                   const searchSessions = React.useCallback(async (...args) =>
                     filterSearch(await props.searchSessions(...args), state, active), [props.searchSessions, state, active]);
-                  // 「整理」视图里禁掉拖拽：行能不能拖由宿主问 useSessionAccess 的
+                  // 智能排序里禁掉拖拽：行能不能拖由宿主问 useSessionAccess 的
                   // workspace/insertSessionBefore，这里对它答「不行」。顺序由规则算，拖了也会被覆盖。
                   // 注意必须照样调用原 Hook（它内部可能用到 React Hook），只在返回值上否决。
                   const useSessionAccess = React.useCallback((sessionId, actionId) => {
@@ -691,9 +740,11 @@ window.__ModuleLoader__.load({
           scan();
           const wake = () => { if (!document.hidden) void refresh(); };
           window.addEventListener('focus', wake); document.addEventListener('visibilitychange', wake);
+          // 在宿主「排序方式」菜单里挂上「智能排序」。
+          const unmountSmartSort = mountSmartSortMenuItem({ updated: '最近更新', manual: '手动', smart: '智能排序' });
           void refresh(); timer = setInterval(wake, 5000);
           return () => {
-            alive = false; ++requestSerial; clearInterval(timer); observer.disconnect(); stopData();
+            alive = false; ++requestSerial; clearInterval(timer); observer.disconnect(); stopData(); unmountSmartSort();
             window.removeEventListener('focus', wake); document.removeEventListener('visibilitychange', wake);
             style.remove();
             for (const row of touched) {
