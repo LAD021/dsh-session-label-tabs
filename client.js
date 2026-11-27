@@ -51,7 +51,7 @@ window.__ModuleLoader__.load({
     //   → 等待中
     // 每一段内部都按「越久没动越靠上」排。到点的压制不算压制，会话立刻回到它该在的段。
     // 按工作区分组时，每个工作区各自排各自的。
-
+    
     /** 还没到期的压制：会话 id → 解锁毫秒时间戳。 */
     function activeSnoozes(snoozes, now = Date.now()) {
       const map = new Map();
@@ -60,14 +60,14 @@ window.__ModuleLoader__.load({
       }
       return map;
     }
-
+    
     /** 最近一个解锁时刻；没有压制中的会话返回 0。用来定时重算。 */
     function nextUnlock(snoozes, now = Date.now()) {
       let at = 0;
       for (const until of activeSnoozes(snoozes, now).values()) if (!at || until < at) at = until;
       return at;
     }
-
+    
     /** 行上的解封时间：当天只写 HH:MM，跨天写 M/D HH:MM。 */
     function unlockLabel(until) {
       const when = new Date(until), pad = value => String(value).padStart(2, '0');
@@ -76,17 +76,17 @@ window.__ModuleLoader__.load({
       const sameDay = when.getFullYear() === now.getFullYear() && when.getMonth() === now.getMonth() && when.getDate() === now.getDate();
       return `（${sameDay ? '' : `${when.getMonth() + 1}/${when.getDate()} `}${time} 解锁）`;
     }
-
+    
     /** 需要我反馈：目标受阻 / 暂停，或会话停在等你回答上。 */
     function needsMe(id, goals, live) {
       return goals[id] === 'blocked' || goals[id] === 'paused' || live?.[id]?.pendingInteraction !== undefined;
     }
-
+    
     /** 正在跑：目标在转圈，或回合进行中。 */
     function isRunning(id, goals, live) {
       return goals[id] === 'active' || live?.[id]?.running === true;
     }
-
+    
     /**
      * 排会话。每次都用当前的 now 现算，不存结果。
      * @param items      [{ sessionId, updatedAt, blank }]，侧栏可见的会话
