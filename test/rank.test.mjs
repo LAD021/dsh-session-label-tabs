@@ -7,7 +7,7 @@ import { rankSessions, activeSnoozes, nextUnlock, unlockLabel } from '../lib/ran
 const item = (sessionId, updatedAt, blank = false) => ({ sessionId, updatedAt, blank });
 const NOW = 1_000_000;
 
-test('单列表：需我反馈 → 正在跑 → 其余（旧→新）→ 被压制（先解锁在前）→ 等待中（旧→新）；置顶与空会话不排', () => {
+test('单列表：没在跑的（旧→新）→ 正在跑 → 被压制（先解锁在前）→ 等待中（旧→新）；置顶与空会话不排', () => {
   const items = [
     item('pin', 9), item('blank', 9, true),
     item('rest-new', 800), item('rest-old', 100), item('spin', 700), item('me', 600),
@@ -16,13 +16,16 @@ test('单列表：需我反馈 → 正在跑 → 其余（旧→新）→ 被压
   const out = rankSessions({ items, pinned: ['pin'], waiting: new Set(['wait-new', 'wait-old']),
     snoozes: { 'hold-early': NOW + 1000, 'hold-late': NOW + 5000 }, goals: { me: 'blocked', spin: 'active' }, now: NOW });
   // hold-early 最新但先解锁，所以排在 hold-late 前：被压制的按解锁时间，不按活跃时间。
-  assert.deepEqual(out, ['me', 'spin', 'rest-old', 'rest-new', 'hold-early', 'hold-late', 'wait-old', 'wait-new']);
+  // 正在跑的（spin）沉到普通段末尾：一旦在运行就往下排。
+  // 目标受阻的（me）不另算：和其它没在跑的一样按时间排（100 < 600 < 800）。
+  assert.deepEqual(out, ['rest-old', 'me', 'rest-new', 'spin', 'hold-early', 'hold-late', 'wait-old', 'wait-new']);
 });
 
-test('段内越久没动越靠上；目标暂停、会话停在等你回答上都算需我反馈；回合进行中算正在跑', () => {
+test('段内越久没动越靠上；目标暂停、停在等你回答上的会话不置顶、照常按时间排；回合进行中算正在跑（沉底）', () => {
   const items = [item('a', 300), item('b', 100), item('c', 200), item('d', 50), item('e', 20)];
   const out = rankSessions({ items, goals: { b: 'paused' }, live: { d: { pendingInteraction: 'x' }, e: { running: true } }, now: NOW });
-  assert.deepEqual(out, ['d', 'b', 'e', 'c', 'a']);
+  // d（等你回答）、b（目标暂停）、c、a 都没在跑，按旧→新；e 正在跑排最后
+  assert.deepEqual(out, ['d', 'b', 'c', 'a', 'e']);
   // 目标已完成 / 没有目标：普通会话
   assert.deepEqual(rankSessions({ items: [item('a', 300), item('b', 100)], goals: { a: 'complete' }, now: NOW }), ['b', 'a']);
 });

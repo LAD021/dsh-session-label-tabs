@@ -42,11 +42,11 @@ window.__ModuleLoader__.load({
     // 宿主直接 import；客户端由 scripts/build-client.mjs 把本文件内联进 client.js 的
     // /* RANK_MODULE_START */ … /* RANK_MODULE_END */ 之间（test/rank.test.mjs 校验两边一致）。
     //
-    // 智能排序：
+    // 智能排序（用户 2026-11-27：「一旦一个东西在运行，它就应该往下排，没有运行的还在上面」；
+    // 「如果目标停下来，他的排序还是按照他侧边写的上次 touch 时间」）：
     //   置顶块（宿主自己排；带「等待中」的置顶由 settlePins 沉到置顶块末尾）
-    //   → 需要我反馈（目标受阻 / 暂停，或会话停在等你回答）
-    //   → 正在跑（目标在转圈，或回合进行中）
-    //   → 其余
+    //   → 没在跑的（目标停了、受阻了、在等你回答，都不另算，一律按越久没动越靠上）
+    //   → 正在跑（目标在转圈，或回合进行中——不用盯着，沉到普通段末尾）
     //   → 被压制（先解锁的在前）
     //   → 等待中
     // 每一段内部都按「越久没动越靠上」排。到点的压制不算压制，会话立刻回到它该在的段。
@@ -68,18 +68,18 @@ window.__ModuleLoader__.load({
       return at;
     }
 
-    /** 行上的解封时间：当天只写 HH:MM，跨天写 M/D HH:MM。 */
-    function unlockLabel(until) {
+    /** 解锁时间的两段：当天 day 为空串，跨天是「M/D 」；time 是 HH:MM。行上的胶囊分开渲染这两段。 */
+    function unlockParts(until) {
       const when = new Date(until), pad = value => String(value).padStart(2, '0');
-      const time = `${pad(when.getHours())}:${pad(when.getMinutes())}`;
       const now = new Date();
       const sameDay = when.getFullYear() === now.getFullYear() && when.getMonth() === now.getMonth() && when.getDate() === now.getDate();
-      return `（${sameDay ? '' : `${when.getMonth() + 1}/${when.getDate()} `}${time} 解锁）`;
+      return { day: sameDay ? '' : `${when.getMonth() + 1}/${when.getDate()} `, time: `${pad(when.getHours())}:${pad(when.getMinutes())}` };
     }
 
-    /** 需要我反馈：目标受阻 / 暂停，或会话停在等你回答上。 */
-    function needsMe(id, goals, live) {
-      return goals[id] === 'blocked' || goals[id] === 'paused' || live?.[id]?.pendingInteraction !== undefined;
+    /** 解封时间的文字形式（提示、无障碍标签用）：当天「（HH:MM 解锁）」，跨天「（M/D HH:MM 解锁）」。 */
+    function unlockLabel(until) {
+      const { day, time } = unlockParts(until);
+      return `（${day}${time} 解锁）`;
     }
 
     /** 正在跑：目标在转圈，或回合进行中。 */
@@ -113,7 +113,7 @@ window.__ModuleLoader__.load({
         const entry = { id, at: Number(item.updatedAt) || 0 };
         if (waiting.has(id)) bucket.waiting.push(entry);
         else if (held.has(id)) bucket.held.push({ ...entry, until: held.get(id) });
-        else bucket.live.push({ ...entry, rank: needsMe(id, goals, live) ? 0 : isRunning(id, goals, live) ? 1 : 2 });
+        else bucket.live.push({ ...entry, rank: isRunning(id, goals, live) ? 2 : 1 });
       }
       const ordered = {};
       for (const [key, bucket] of buckets) {
@@ -175,7 +175,7 @@ window.__ModuleLoader__.load({
 .yxsl-settings{max-width:760px;font-size:13px;line-height:1.5}.yxsl-lead{display:flex;flex-direction:column;gap:4px;margin:0 0 4px}.yxsl-actions{display:flex;padding-top:12px}.yxsl-card{padding:4px 0 0}.yxsl-field{display:flex;flex-direction:column;gap:6px;padding:12px 0;border-bottom:0.5px solid var(--dsw-alias-border-l2,#8883)}.yxsl-fieldhead{display:flex;align-items:center;gap:8px}.yxsl-label{flex:1;min-width:0;font-size:13px;font-weight:500;line-height:1.5}.yxsl-tagrow{display:flex;align-items:center;gap:8px;padding:10px 0;border-bottom:0.5px solid var(--dsw-alias-border-l2,#8882)}.yxsl-tagrow:last-child{border-bottom:0}.yxsl-order{display:inline-flex}.yxsl-order button{width:24px;height:24px;padding:0}.yxsl button.yxsl-count,.yxsl span.yxsl-count{border:0;background:none;padding:0;font-size:12px;line-height:1.5;font-weight:400;color:var(--dsw-alias-label-tertiary,#888);opacity:1;text-align:left}.yxsl button.yxsl-unlink{width:22px;height:22px;padding:0;display:inline-flex;align-items:center;justify-content:center;line-height:0;flex:none;color:var(--dsw-alias-label-tertiary,#888)}.yxsl-sessions{display:flex;flex-direction:column;padding:2px 0 8px}.yxsl-session{display:flex;align-items:center;gap:8px;min-width:0;padding:6px 0}.yxsl-session b{font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.yxsl-mark{flex:none;border-radius:4px;padding:0 5px;font-size:11px;line-height:18px;color:var(--dsw-alias-label-secondary,#666);background:var(--dsw-alias-bg-layer-4,#8881)}
 .yxsl-backdrop{position:fixed;inset:0;z-index:2200;background:#0004;display:grid;place-items:center;padding:20px}.yxsl-dialog{background:var(--dsw-specific-menu,#fff);color:var(--dsw-alias-label-primary,#222);border:1px solid var(--dsw-alias-border-l1,#8884);border-radius:16px;padding:22px;width:min(440px,100%);max-height:85vh;overflow:auto;box-shadow:0 20px 80px #0004;font-size:13px;line-height:1.5}.yxsl-dialog h2{font-size:15px;font-weight:600;margin:0}.yxsl-error{color:var(--dsw-alias-label-error,#e44848);font-size:12px;line-height:1.5;white-space:pre-wrap}.yxsl-danger{color:var(--dsw-alias-label-error,#e44848)!important}
 .yxsl-filter{padding:0;font-size:13px;line-height:20px;font-weight:400;color:var(--dsw-alias-label-primary)}.yxsl-filter:before{content:'';display:block;height:.5px;margin:3px 8px;background:var(--dsw-alias-border-l2,#8883)}.yxsl-filterlabel,.yxsl-filterhint{padding:3px 8px;font-size:11px;line-height:15px;font-weight:400;color:var(--dsw-alias-label-tertiary,#888)}.yxsl-filterhint{margin:0}.yxsl-filterlist{max-height:210px;overflow:auto;display:flex;flex-direction:column}.yxsl-filteritem{border:0;background:transparent;text-align:left;display:flex;align-items:center;gap:6px;width:100%;min-height:30px;padding:4px 8px;border-radius:var(--dsw-radius-md,8px);font-size:13px;line-height:20px;font-weight:400}.yxsl-filteritem:hover,.yxsl-filteritem:focus-visible{background:var(--dsw-alias-interactive-bg-hover,#8882);outline:none}.yxsl-filtericon,.yxsl-filtercheck{display:inline-flex;flex:none;width:14px;height:14px;align-items:center;justify-content:center}.yxsl-filtercheck{margin-inline-start:auto}.yxsl-filter select{height:30px;font-size:13px;line-height:20px}
-.yxsl-marks{display:inline-flex;gap:3px;align-items:center;flex:none}.yxsl-snooze{flex:none;font-size:10px;line-height:16px;color:var(--dsw-alias-label-tertiary,#8e8e93);white-space:nowrap}.yxsl-released{display:inline-flex;margin-left:4px;color:#FBBF24;vertical-align:middle}[data-row-key^="session:"]:has([data-yxsl-snooze]) [class*="timestamp"]{display:none}.yxsl-title-color{color:var(--yxsl-color)!important}
+.yxsl-marks{display:inline-flex;gap:3px;align-items:center;flex:none}.yxsl-snooze{flex:none;display:inline-flex;align-items:center;gap:3px;height:16px;padding:0 5px 0 4px;border-radius:5px;background:color-mix(in srgb,var(--dsw-alias-label-tertiary,#8e8e93) 14%,transparent);color:var(--dsw-alias-label-tertiary,#8e8e93);font-size:10px;line-height:16px;white-space:nowrap}.yxsl-snooze-time{font-weight:500;font-variant-numeric:tabular-nums;color:var(--dsw-alias-label-secondary,#c7c7cc)}.yxsl-released{display:inline-flex;margin-left:4px;color:#FBBF24;vertical-align:middle}[data-row-key^="session:"]:has([data-yxsl-snooze]) [class*="timestamp"]{display:none}.yxsl-title-color{color:var(--yxsl-color)!important}
 .yxsl-row-action{flex:none;display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;margin:-4px;border:0;border-radius:var(--dsw-radius-xs);padding:0;background:transparent;cursor:pointer;color:var(--dsw-alias-label-tertiary)}.yxsl-row-action:focus-visible{outline-offset:-2px}@media (hover:hover){.yxsl-row-action:hover{color:var(--dsw-alias-label-primary)}}
 .yxsl-empty{padding:18px 0;text-align:center;color:var(--dsw-alias-label-tertiary,#888)}
 .yxsl-shell{display:flex;align-items:stretch;flex:1 1 auto;width:100%;height:100%;min-width:0;min-height:0}
@@ -199,7 +199,7 @@ window.__ModuleLoader__.load({
 `;
     return {
       // Exposed pure helpers permit regression tests without a browser or private APIs.
-      matches, filterSnapshot, protectOrder, filterSearch, sessionRows, followTarget, freshSessions, rankSessions, activeSnoozes, nextUnlock, unlockLabel,
+      matches, filterSnapshot, protectOrder, filterSearch, sessionRows, followTarget, freshSessions, rankSessions, activeSnoozes, nextUnlock, unlockParts, unlockLabel,
       inject: ['slots', 'contextMenus', 'uiWorkspace'],
       apply(ctx) {
         let alive = true, reading, requestSerial = 0, timer;
@@ -506,10 +506,20 @@ window.__ModuleLoader__.load({
           return h(React.Fragment, {},
             shown.length > 0 && h('span', { className: 'yxsl-marks', title: label, 'aria-label': `标签：${label}` },
               ...shown.map(tag => h(TagIcon, { key: tag.id, size: 12, color: tone(tag.color), filled: true }))),
-            held && h('span', { className: 'yxsl-snooze', 'data-yxsl-snooze': sessionId, title: '已压制，到点自动解除；在这个会话里说话也会立刻解除' }, unlockLabel(until)),
+            // 压制中：小胶囊 = 小锁 + 时间（加粗等宽）+「解锁」；跨天时前面带日期。
+            held && h('span', { className: 'yxsl-snooze', 'data-yxsl-snooze': sessionId, title: `已压制，${unlockLabel(until)}自动解除；在这个会话里说话也会立刻解除`, 'aria-label': unlockLabel(until) },
+              h('svg', { width: 11, height: 11, viewBox: '0 0 16 16', 'aria-hidden': 'true', style: { display: 'block', flex: 'none' } },
+                h('path', { d: 'M5.6 6.6V5.3a2.4 2.4 0 0 1 4.8 0v1.3', fill: 'none', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round' }),
+                h('path', { d: 'M4.2 6.6h7.6c.9 0 1.6.7 1.6 1.6v3.6c0 .9-.7 1.6-1.6 1.6H4.2c-.9 0-1.6-.7-1.6-1.6V8.2c0-.9.7-1.6 1.6-1.6zm3.8 1.5a.9.9 0 0 0-.5 1.7v.9a.5.5 0 0 0 1 0v-.9a.9.9 0 0 0-.5-1.7z', fillRule: 'evenodd' })),
+              (() => { const { day, time } = unlockParts(until); return [
+                day && h('span', { className: 'yxsl-snooze-day' }, day),
+                h('span', { className: 'yxsl-snooze-time' }, time),
+                h('span', { className: 'yxsl-snooze-word' }, '解锁'),
+              ]; })()),
             justReleased && h('span', { className: 'yxsl-released', 'data-yxsl-released': sessionId, title: '刚解除压制，还没有你的反馈', 'aria-label': '刚解除压制，还没有你的反馈' },
-              h('svg', { width: 12, height: 12, viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor', strokeWidth: 1.7, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': 'true' },
-                h('path', { d: 'M3.2 8a5 5 0 1 0 1.7-3.8' }), h('path', { d: 'M3 3.4v3.3h3.3' }))));
+              // 实心的对话气泡（「该你回话了」）：12px 下比细线条的箭头清楚。
+              h('svg', { width: 12, height: 12, viewBox: '0 0 16 16', fill: 'currentColor', 'aria-hidden': 'true', style: { display: 'block' } },
+                h('path', { d: 'M3.5 2h9A2.5 2.5 0 0 1 15 4.5v5a2.5 2.5 0 0 1-2.5 2.5H8.6l-3.3 2.6c-.6.5-1.3 0-1.3-.6V12h-.5A2.5 2.5 0 0 1 1 9.5v-5A2.5 2.5 0 0 1 3.5 2zm2.2 4.25a.9.9 0 1 0 0 1.8.9.9 0 0 0 0-1.8zm2.3 0a.9.9 0 1 0 0 1.8.9.9 0 0 0 0-1.8zm2.3 0a.9.9 0 1 0 0 1.8.9.9 0 0 0 0-1.8z', fillRule: 'evenodd' }))))
         }
         function TagButton({ sessionId, displayTitle }) {
           const active = useSource(ctx.contextMenus.active);

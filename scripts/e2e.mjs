@@ -121,7 +121,7 @@ async function scenario(browser, url) {
     const waitTag = state.tags.find(tag => tag.name.trim() === '等待中');
     const isWaiting = id => !!waitTag && (state.assignments[id] || []).includes(waitTag.id);
     const byStale = (a, b) => (a.updatedAt - b.updatedAt) || (a.sessionId < b.sessionId ? -1 : 1);
-    const seg = item => (goals[item.sessionId] === 'blocked' || goals[item.sessionId] === 'paused') ? 0 : goals[item.sessionId] === 'active' ? 1 : 2;
+    const seg = item => goals[item.sessionId] === 'active' ? 2 : 1;
     const snoozes = state.snoozes || {};
     const free = items.filter(item => !pinned.has(item.sessionId) && !isWaiting(item.sessionId));
     const ordinary = free.filter(item => !(snoozes[item.sessionId] > now)).sort((a, b) => seg(a) - seg(b) || byStale(a, b)).map(item => item.sessionId);
@@ -142,16 +142,18 @@ async function scenario(browser, url) {
 
   await sleep(12000);                                   // 等几轮 5 秒轮询
   let s = await snap();
-  check('智能排序：置顶 → 需我反馈 → 正在跑 → 其余（旧→新）→ 压制 → 等待中', !diff(s), diff(s) || `非置顶 ${s.o.expected.length} 行与裁判公式一致`);
+  check('智能排序：置顶 → 没在跑的（旧→新）→ 正在跑 → 压制 → 等待中', !diff(s), diff(s) || `非置顶 ${s.o.expected.length} 行与裁判公式一致`);
   await sleep(8000);
   const settlePosts = posted.filter(op => op === 'settlePins').length;
   check('置顶区的「等待中」沉到置顶块末尾：需要时只请求一次 settlePins', settlePosts === 1, `请求 ${settlePosts} 次（宿主响应里的 pinsNeedSettle 被改写成需要）`);
   forceSettle = false;
 
-  // 两个测试对象：普通段（目标状态不是受阻/暂停/在跑）里最旧的，和中间的一个
-  const plain = s.o.ordinary.filter(id => !['blocked', 'paused', 'active'].includes(s.state.goals[id]));
+  // 两个测试对象：普通段里最旧的，和中间的一个（目标在跑的会排在段尾，不选）
+  const plain = s.o.ordinary.filter(id => s.state.goals[id] !== 'active');
   if (plain.length < 3) { check('有可用的普通会话做测试对象', false, `只有 ${plain.length} 个`); await context.close(); return; }
   const [A, B] = [plain[0], plain[Math.floor(plain.length / 2)]];
+  // 测试对象身上可能已有「刚解除」标记（比如用户自己的压制刚到期）：先记下原值，收尾时原样还原
+  const releasedBefore = { [A]: s.state.released?.[A], [B]: s.state.released?.[B] };
   const timeBefore = await timeInfo(A);
   const untilA = Date.now() + 20000, untilB = Date.now() + 60000;
   await api({ op: 'snooze', sessionId: A, until: untilA });
@@ -160,7 +162,7 @@ async function scenario(browser, url) {
   s = await snap();
   check('被压制的沉到普通段之后，并按解锁时间先后排', !diff(s), diff(s) || `A=${titleOf(s.state, A)}（先解锁）B=${titleOf(s.state, B)}`);
   const labelA = await label(A);
-  check('压制期间行上写了解封时间', labelA === `（${hhmm(untilA)} 解锁）`, labelA || '没找到');
+  check('压制期间行上写了解封时间（带锁图标）', !!labelA && labelA.includes(hhmm(untilA)) && labelA.includes('解锁') && (await page.$(`[data-yxsl-snooze="${A}"] svg`)) !== null, labelA || '没找到');
   const timeHeld = await timeInfo(A);
   check('压制期间原来的相对时间换成了解锁时间', !!timeHeld && timeHeld.display === 'none', timeHeld ? `时间元素「${timeHeld.text}」display=${timeHeld.display}` : '没找到时间元素');
 
@@ -187,7 +189,7 @@ async function scenario(browser, url) {
   check('手动解除后恢复排序', backB, diff(s) || '');
   check('手动解除后、还没回话：行上挂「刚解除」图标', await releasedBadge(B));
   await context.close();
-  return [A, B];
+  return [A, B, releasedBefore];
 }
 
 // ---------- 主流程 ----------
@@ -206,12 +208,16 @@ try {
   host?.stop();
   removeShadow();
 }
-// 收尾：清掉两个测试对象身上「刚解除压制」的标记（测试留下的，不是用户操作）
+// 收尾：把两个测试对象身上的「刚解除压制」标记还原成测试前的样子（原先没有就去掉，原先有就写回原值）
 if (tested) {
-  const file = join(dshHome, 'session-labels', 'labels.sqlite');
-  const db = new DatabaseSync(file);
+  const [A, B, releasedBefore] = tested;
+  const db = new DatabaseSync(join(dshHome, 'session-labels', 'labels.sqlite'));
   try {
-    for (const id of tested) db.prepare("UPDATE labels SET value = json_remove(value, '$.released.\"' || ? || '\"') WHERE id = 1").run(id);
+    const path = "'$.released.\"' || ? || '\"'";
+    for (const id of [A, B]) {
+      if (typeof releasedBefore[id] === 'number') db.prepare(`UPDATE labels SET value = json_set(value, ${path}, ?) WHERE id = 1`).run(id, releasedBefore[id]);
+      else db.prepare(`UPDATE labels SET value = json_remove(value, ${path}) WHERE id = 1`).run(id);
+    }
   } finally { db.close(); }
 }
 const failed = results.filter(item => !item.pass);
