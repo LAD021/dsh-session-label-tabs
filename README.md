@@ -144,7 +144,7 @@ npm run skill:install        # 默认装到 ~/.agents/skills/dsh-session-labels/
 - 从官方 `sidebar.workspaces` 条目上取视图存储句柄（`entry.store.create()`），把 `orderBy` 写成自定义值 `yxsl-smart-sort`，并按工作区把算好的顺序写进 `sessionOrderByAccount`。官方渲染在非「最近更新」时一律读账本，宿主的顺序同步只在「手动排序」下运行——因此不再包组件、不掐 `syncSessionOrders`、不禁拖拽。
 - 用户拖拽或选原生两项时 `orderBy` 变回 `manual` / `updated`，插件视为退出并停止写入；再选「智能排序」可随时回来。卸载插件时自动还原进入前的排序方式与手动顺序。
 - 规则只有一份实现：`lib/rank.js`（置顶块 → 没在跑的（旧→新）→ 正在跑 → 被压制按解锁时间 → 等待中），每次用当前时间现算；
-  置顶块内也是这个顺序，由宿主重新置顶来落实（`arrangePins`，只动需要挪动的）；
+  置顶块内也是这个顺序，在页面里直接换显示顺序，不动宿主的置顶记录；
   压制期间行上的相对时间换成带小锁的胶囊（🔒 HH:MM 解锁）；解除后、你回话前挂琥珀色的对话气泡图标。改规则只改这个文件，再跑 `npm run build:client` 内联进客户端。
   压制（AI 专用）见 [docs/snooze.md](./docs/snooze.md)。测试：`npm run test:all`（单测 + 隔离实例端到端）。
 

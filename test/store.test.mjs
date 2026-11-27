@@ -1,7 +1,7 @@
 // 标签存储的纯函数测试：不需要 DSH、不需要 SQLite。
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { reduce, emptyState, releaseDue, isUserPrompt, arrangePins } from '../lib/store.js';
+import { reduce, emptyState, releaseDue, isUserPrompt } from '../lib/store.js';
 
 const base = () => ({ ...emptyState(), tags: [
   { id: 't1', name: '实验主线', color: '#AF52DE', icon: '' },
@@ -70,60 +70,4 @@ test('isUserPrompt：只认真人发言，系统注入的不算', () => {
   assert.equal(isUserPrompt({ type: 'user/message', data: {} }), false);
   assert.equal(isUserPrompt({ type: 'assistant/message', data: { source: { kind: 'user' } } }), false);
   assert.equal(isUserPrompt(undefined), false);
-});
-
-function fakeHost(initial) {
-  // 模拟宿主：新置顶排最前
-  const host = { pinned: initial.slice(), calls: [] };
-  host.controller = {
-    async unpinSession({ sessionId }) { host.calls.push('unpin:' + sessionId); host.pinned = host.pinned.filter(id => id !== sessionId); },
-    async pinSession({ sessionId }) { host.calls.push('pin:' + sessionId); host.pinned = [sessionId, ...host.pinned]; },
-  };
-  return host;
-}
-
-test('arrangePins：已经是想要的顺序就不写', async () => {
-  const host = fakeHost(['a', 'b', 'c']);
-  assert.equal(await arrangePins(host.controller, host.pinned, ['a', 'b', 'c']), false);
-  assert.deepEqual(host.calls, []);
-});
-
-test('arrangePins：只把必须挪动的会话从后往前逐个「取消置顶再置顶」', async () => {
-  // 「等待中」的 w1 要沉底：w1 本来就在最前且没有别的可保留 → 整块都要重排，从目标的末尾开始
-  const host = fakeHost(['w1', 'a', 'b', 'c']);
-  assert.equal(await arrangePins(host.controller, host.pinned, ['a', 'b', 'c', 'w1']), true);
-  assert.deepEqual(host.calls, ['unpin:c', 'pin:c', 'unpin:b', 'pin:b', 'unpin:a', 'pin:a']);
-  assert.deepEqual(host.pinned, ['a', 'b', 'c', 'w1']);
-
-  // 只换了上面两个：c、d 在下面已经是这个相对顺序，不动
-  const other = fakeHost(['a', 'b', 'c', 'd']);
-  assert.equal(await arrangePins(other.controller, other.pinned, ['b', 'a', 'c', 'd']), true);
-  assert.deepEqual(other.calls, ['unpin:b', 'pin:b'], '只需把 b 重新置顶');
-  assert.deepEqual(other.pinned, ['b', 'a', 'c', 'd']);
-
-  // 两个互换：只需把要到最前的那个重新置顶
-  const two = fakeHost(['a', 'b']);
-  await arrangePins(two.controller, two.pinned, ['b', 'a']);
-  assert.deepEqual(two.calls, ['unpin:b', 'pin:b']);
-  assert.deepEqual(two.pinned, ['b', 'a']);
-});
-
-test('arrangePins：order 里不是置顶的 id 忽略；没提到的置顶保持原相对顺序排在最后', async () => {
-  const host = fakeHost(['x', 'y', 'z']);
-  await arrangePins(host.controller, host.pinned, ['nope', 'z', 'x']);
-  assert.deepEqual(host.pinned, ['z', 'x', 'y']);
-});
-
-test('arrangePins：取消置顶后置顶失败会再试一次；连着失败就抛出，不悄悄吞掉', async () => {
-  const host = fakeHost(['a', 'b']);
-  const pin = host.controller.pinSession;
-  let fails = 1;
-  host.controller.pinSession = async args => { if (fails-- > 0) throw new Error('disk'); return pin(args); };
-  await arrangePins(host.controller, host.pinned, ['b', 'a']);
-  assert.deepEqual(host.pinned, ['b', 'a'], '第一次置顶失败、重试成功，b 没有掉出置顶块');
-
-  const stubborn = fakeHost(['a', 'b']);
-  stubborn.controller.pinSession = async () => { throw new Error('disk'); };
-  await assert.rejects(arrangePins(stubborn.controller, stubborn.pinned, ['b', 'a']), /disk/);
-  assert.deepEqual(stubborn.pinned, ['a'], '两次都失败：b 已取消置顶，错误抛给调用方');
 });

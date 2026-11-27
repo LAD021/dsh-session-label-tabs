@@ -754,6 +754,8 @@ window.__ModuleLoader__.load({
                   const following = useSource(follow);
                   const seenIds = React.useRef(null);
                   const rawSnapshot = typeof props.useSessions === 'function' ? props.useSessions(value => value) : null;
+                  // 官方侧栏的置顶顺序读的是 workspaces 快照里的 pinnedSessionIds（前 → 后）。这里取原始快照，下面换成按规则排好的。
+                  const rawWorkspaces = typeof props.useWorkspaces === 'function' ? props.useWorkspaces(value => value) : null;
                   React.useEffect(() => {
                     if (!rawSnapshot || !Array.isArray(rawSnapshot.ids)) return;
                     if (seenIds.current === null) { seenIds.current = new Set(rawSnapshot.ids); return; }
@@ -813,15 +815,14 @@ window.__ModuleLoader__.load({
                     const timer = setTimeout(() => bumpRan(value => value + 1), Math.max(0, Math.min(...pending) - Date.now() + 50));
                     return () => clearTimeout(timer);
                   }, [rawSnapshot, runningKey]);
-                  // 置顶块也按同一套规则排（rankPinned）。置顶顺序由宿主按「最近置顶在前」存着，账本管不到，
-                  // 只能请宿主按想要的顺序重新置顶（arrangePins）。现状已是想要的顺序就不请求；同一种现状只请求一次。
-                  const settledFor = React.useRef('');
-                  const desiredPins = rankPinned({ items: catalog.items, pinned: catalog.pinned || [], waiting, snoozes: state.snoozes, running, now: ran });
-                  const pinKey = JSON.stringify(catalog.pinned || []);
-                  if (tidyOn && JSON.stringify(desiredPins) !== pinKey && settledFor.current !== pinKey) {
-                    settledFor.current = pinKey;
-                    api({ op: 'arrangePins', order: desiredPins }).catch(() => { /* 重排失败：等现状变了再试 */ });
-                  }
+                  // 置顶块也按同一套规则排（rankPinned）。不请宿主重新置顶——那样每排一次要来回置顶好几趟，置顶块会闪，
+                  // 还会改写置顶记录。做法是把传给官方组件的 workspaces 快照换一份，只动 pinnedSessionIds 的顺序。
+                  const desiredPins = rankPinned({ items: catalog.items, pinned: rawWorkspaces?.pinnedSessionIds || catalog.pinned || [], waiting, snoozes: state.snoozes, running, now: ran });
+                  const pinsKey = JSON.stringify(desiredPins);
+                  const rankedWorkspaces = React.useMemo(() => {
+                    if (!tidyOn || !rawWorkspaces || JSON.stringify(rawWorkspaces.pinnedSessionIds) === pinsKey) return rawWorkspaces;
+                    return { ...rawWorkspaces, pinnedSessionIds: desiredPins };
+                  }, [rawWorkspaces, tidyOn, pinsKey]);
                   const prevSort = React.useRef(null);
                   const prevAccount = React.useRef(null);
                   const lastOrderBy = React.useRef(null);
@@ -878,6 +879,9 @@ window.__ModuleLoader__.load({
                   }, [rawSnapshot, state, active, archived]);
                   const useFilteredSessions = React.useCallback((selector = value => value) =>
                     selector(filteredSnapshot || rawSnapshot), [filteredSnapshot, rawSnapshot]);
+                  // 同样是个纯函数：官方组件按选择器从换好的快照里取值。
+                  const useRankedWorkspaces = React.useCallback((selector = value => value) =>
+                    selector(rankedWorkspaces), [rankedWorkspaces]);
                   // The native browser persists reconciled manual orders. Never save
                   // a filtered subset as the user's complete order or allow partial drag sorting.
                   const actions = React.useMemo(() => protectOrder(props.actions, active), [props.actions, active]);
@@ -885,7 +889,8 @@ window.__ModuleLoader__.load({
                     filterSearch(await props.searchSessions(...args), state, active), [props.searchSessions, state, active]);
                   React.useEffect(() => { updateUI({ adapter: typeof props.useSessions === 'function' }); }, [props.useSessions]);
                   const tree = h(Original, { ...props, actions, searchSessions,
-                    ...(typeof props.useSessions === 'function' ? { useSessions: useFilteredSessions } : {}) });
+                    ...(typeof props.useSessions === 'function' ? { useSessions: useFilteredSessions } : {}),
+                    ...(typeof props.useWorkspaces === 'function' ? { useWorkspaces: useRankedWorkspaces } : {}) });
                   // Sidebar collapsed to rail (icon-only) or no width info: never restructure it.
                   if (props.wide === false) return tree;
                   return h('div', { className: 'yxsl-shell' },

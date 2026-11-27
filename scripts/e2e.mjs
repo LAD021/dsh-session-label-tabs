@@ -9,7 +9,7 @@
 //   DSH_PLUGIN_DIR    给了就验这个目录里的插件（比如还没覆盖到线上的一份副本），不给就验线上装的那份
 // 注意:
 //   - 会真实改动标签库：两个普通会话被短暂压制（线上窗口里能看到），结束后清除它们的「刚解除」标记。
-//   - 第二个宿主不要执行会写 workspace.json 的操作：arrangePins（重排置顶）的请求在浏览器层拦截应答，不让影子宿主真写。
+//   - 影子宿主和线上宿主共用 workspace.json：端到端里不做会写它的操作（置顶、归档）。
 //   - 影子 profile 名 e2e-shadow，脚本结束时删除。
 import { spawn, spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
@@ -44,12 +44,37 @@ function removeShadow() {
   // 影子宿主是被强杀的，来不及删自己落盘的网页地址文件
   rmSync(join(dshHome, 'session-labels', `web-${SHADOW}.json`), { force: true });
 }
+/**
+ * 影子 profile 用的配置补丁：不启动 MCP 服务器，停掉 dsh-credits。
+ * 桌面配置里 basic-memory / playwright 两个 MCP 各要起一个进程；dsh-credits 每次启动都回放全部会话日志。
+ * 侧栏的端到端都用不上，去掉后影子宿主起得快，也不拖累正在用的那台。
+ */
+function lightenPatch(from, to) {
+  const text = readFileSync(from, 'utf8');
+  const lines = text.split(/\r?\n/);
+  const indentOf = line => line.length - line.trimStart().length;
+  const out = [];
+  for (let i = 0; i < lines.length; i++) {
+    const mcp = /^(\s+)- id: mcp-/.exec(lines[i]);
+    if (mcp) {                                        // insert 段里的一个 MCP 条目：跳到缩进不比它深的下一行
+      while (i + 1 < lines.length && !(lines[i + 1].trim() && indentOf(lines[i + 1]) <= mcp[1].length)) i++;
+      continue;
+    }
+    out.push(lines[i]);
+    if (/^ {2}name: dsh-credits$/.test(lines[i]) && /^- id: dsh-credits$/.test(lines[i - 1])) out.push('  disabled: true');
+  }
+  // MCP 都删掉后 insert 段可能空了：空着不要
+  for (let k = out.length - 1; k >= 0; k--) if (out[k] === '- insert:' && !(indentOf(out[k + 1] ?? '') > 2)) out.splice(k, 1);
+  writeFileSync(to, out.join(text.includes('\r\n') ? '\r\n' : '\n'));
+}
 function prepareShadow() {
   removeShadow();
   mkdirSync(shadowDir, { recursive: true });
   for (const file of ['cordis.patch.yml', 'cordis.yml', 'package.json', 'pnpm-workspace.yaml', '.npmrc']) {
     const from = join(profileDir, file);
-    if (existsSync(from)) copyFileSync(from, join(shadowDir, file));
+    if (!existsSync(from)) continue;
+    if (file === 'cordis.patch.yml') lightenPatch(from, join(shadowDir, file));
+    else copyFileSync(from, join(shadowDir, file));
   }
   if (!pluginDir) {
     const made = spawnSync('cmd', ['/c', 'mklink', '/J', modulesDir, join(profileDir, 'node_modules')], { encoding: 'utf8' });
@@ -98,23 +123,20 @@ async function scenario(browser, url) {
   await context.addInitScript(() => { try { localStorage.setItem('youxia-session-labels:tidy', '1'); } catch {} });
   const page = await context.newPage();
   const posted = [];
-  let forceSettle = true;        // 线上的置顶顺序多半已合规；前半段把快照里的置顶顺序倒过来，确定性地验客户端只请求一次
-  const arrange = [];
+  // 前半段把快照里「宿主置顶顺序排第一的那个会话」改成最新：规则要把它排到置顶块后面。
+  // 只改这个隔离页面读到的数据，不写任何东西——确定性地验「置顶块在页面里直接换成规则顺序」。
+  let forceReorder = true;
   await page.route('**/youxia-session-labels/api', async route => {
     const req = route.request();
-    if (req.method() === 'GET' && forceSettle) {
+    if (req.method() === 'GET' && forceReorder) {
       const res = await route.fetch();
       const json = await res.json();
-      if (json.sessions) json.sessions.pinned = [...(json.sessions.pinned || [])].reverse();
+      const first = json.sessions && json.sessions.items.find(item => item.sessionId === (json.sessions.pinned || [])[0]);
+      if (first) first.updatedAt = Date.now();
       await route.fulfill({ response: res, json });
       return;
     }
-    if (req.method() === 'POST') {
-      const body = JSON.parse(req.postData() || '{}');
-      posted.push(body.op);
-      // 不让影子宿主真去改置顶顺序（会和线上宿主互相覆盖）
-      if (body.op === 'arrangePins') { arrange.push(body); await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true }) }); return; }
-    }
+    if (req.method() === 'POST') posted.push(JSON.parse(req.postData() || '{}').op);
     await route.continue();
   });
   page.on('pageerror', error => console.log('PAGE-ERR', String(error).slice(0, 160)));
@@ -144,6 +166,7 @@ async function scenario(browser, url) {
   const releasedBadge = id => page.$(`[data-yxsl-released="${id}"]`).then(el => !!el).catch(() => false);
 
   // 裁判公式（独立于插件实现，按 docs/snooze.md）。侧栏的实时状态（等你回答 / 回合进行中）裁判读不到，隔离宿主里也没有。
+  // 同一条规则分别用在置顶的和非置顶的会话上：没在跑的（旧→新）→ 被压制（先解锁在前）→ 等待中。
   const oracle = (state, dom) => {
     const now = Date.now(), rendered = new Set(dom);
     const items = state.sessions.items.filter(item => !item.blank && rendered.has(item.sessionId));
@@ -152,11 +175,18 @@ async function scenario(browser, url) {
     const isWaiting = id => !!waitTag && (state.assignments[id] || []).includes(waitTag.id);
     const byStale = (a, b) => (a.updatedAt - b.updatedAt) || (a.sessionId < b.sessionId ? -1 : 1);
     const snoozes = state.snoozes || {};
-    const free = items.filter(item => !pinned.has(item.sessionId) && !isWaiting(item.sessionId));
-    const ordinary = free.filter(item => !(snoozes[item.sessionId] > now)).sort(byStale).map(item => item.sessionId);
-    const snoozed = free.filter(item => snoozes[item.sessionId] > now).sort((a, b) => (snoozes[a.sessionId] - snoozes[b.sessionId]) || byStale(a, b)).map(item => item.sessionId);
-    const waiting = items.filter(item => !pinned.has(item.sessionId) && isWaiting(item.sessionId)).sort(byStale).map(item => item.sessionId);
-    return { ordinary, snoozed, waiting, expected: [...ordinary, ...snoozed, ...waiting], pinned };
+    const held = item => !isWaiting(item.sessionId) && snoozes[item.sessionId] > now;
+    const rank = pool => [
+      ...pool.filter(item => !isWaiting(item.sessionId) && !(snoozes[item.sessionId] > now)).sort(byStale),
+      ...pool.filter(held).sort((a, b) => (snoozes[a.sessionId] - snoozes[b.sessionId]) || byStale(a, b)),
+      ...pool.filter(item => isWaiting(item.sessionId)).sort(byStale),
+    ].map(item => item.sessionId);
+    const free = items.filter(item => !pinned.has(item.sessionId));
+    const idle = item => !isWaiting(item.sessionId) && !(snoozes[item.sessionId] > now);
+    return {
+      pinned, pinnedOrder: rank(items.filter(item => pinned.has(item.sessionId))), expected: rank(free),
+      snoozed: free.filter(held).map(item => item.sessionId), idle: free.filter(idle).sort(byStale).map(item => item.sessionId),
+    };
   };
   const titleOf = (state, id) => { const item = state.sessions.items.find(x => x.sessionId === id); return (item && (item.title || id)) || id; };
   const snap = async () => { const state = await api(); const dom = await rows(); return { state, dom, o: oracle(state, dom) }; };
@@ -172,15 +202,22 @@ async function scenario(browser, url) {
   await sleep(12000);                                   // 等几轮 5 秒轮询
   let s = await snap();
   check('智能排序：置顶 → 没在跑的（旧→新）→ 正在跑 → 压制 → 等待中', !diff(s), diff(s) || `非置顶 ${s.o.expected.length} 行与裁判公式一致`);
-  await sleep(8000);
-  const sameIds = list => [...list].sort().join('|');
-  check('置顶块也按规则排：现状不对时只请求一次 arrangePins，给出的顺序是同一组置顶会话',
-    arrange.length === 1 && sameIds(arrange[0].order || []) === sameIds(s.state.sessions.pinned),
-    `请求 ${arrange.length} 次（快照里的置顶顺序被倒过来）`);
-  forceSettle = false;
+  // 置顶块：在页面里直接换成规则顺序，不发重排请求、不动宿主的置顶记录
+  const domPinned = s.dom.filter(id => s.o.pinned.has(id));
+  const hostPinned = s.state.sessions.pinned.filter(id => s.o.pinnedOrder.includes(id));
+  check('置顶块按规则排在页面里直接生效，且不发任何重排请求',
+    domPinned.join('|') === s.o.pinnedOrder.join('|') && (hostPinned.length < 2 || domPinned.join('|') !== hostPinned.join('|')) && !posted.includes('arrangePins'),
+    `页面里 [${domPinned.map(id => titleOf(s.state, id)).join(' , ')}]；宿主的置顶顺序是 [${hostPinned.map(id => titleOf(s.state, id)).join(' , ')}]；发过的请求 ${posted.join(',') || '无'}`);
+  // 静止时不该抖：连采 2 秒多，行序必须一次都不变
+  const seen = new Set();
+  for (let i = 0; i < 15; i++) { seen.add((await rows()).join('|')); await sleep(150); }
+  check('静止时行序不抖（2 秒多内连采 15 次，行序完全相同）', seen.size === 1, `出现过 ${seen.size} 种行序`);
+  forceReorder = false;
+  await sleep(7000);                                    // 等一轮轮询，数据回到真实的
 
   // 两个测试对象：普通段里最旧的，和中间的一个
-  const plain = s.o.ordinary;
+  s = await snap();
+  const plain = s.o.idle;
   if (plain.length < 3) { check('有可用的普通会话做测试对象', false, `只有 ${plain.length} 个`); await context.close(); return; }
   const [A, B] = [plain[0], plain[Math.floor(plain.length / 2)]];
   // 测试对象身上可能已有「刚解除」标记（比如用户自己的压制刚到期）：先记下原值，收尾时原样还原

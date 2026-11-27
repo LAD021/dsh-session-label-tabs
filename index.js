@@ -2,7 +2,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { mkdirSync, readFileSync, rmSync, writeFileSync, watchFile, unwatchFile } from 'node:fs';
-import { openStore, invalid, isUserPrompt, arrangePins } from './lib/store.js';
+import { openStore, invalid, isUserPrompt } from './lib/store.js';
 import { catalog } from './lib/sessions.js';
 
 export const name = 'session-labels';
@@ -90,14 +90,6 @@ async function body(req) {
  */
 export async function sessionOp(ctx, command, store) {
   if (!command || typeof command !== 'object') return undefined;
-  if (command.op === 'arrangePins') {
-    const controller = ctx.get('workspaceController');
-    const registry = ctx.get('workspaceRegistry');
-    if (!controller || !registry) throw invalid('宿主的工作区服务不可用，无法重排置顶', 503);
-    if (!Array.isArray(command.order) || !command.order.every(id => typeof id === 'string')) throw invalid('order 须为会话 id 数组');
-    await arrangePins(controller, registry.pinnedSessionIds, command.order);
-    return { ok: true, pinned: registry.pinnedSessionIds };
-  }
   const sessionId = command.sessionId;
   if (typeof sessionId !== 'string' || !sessionId) return undefined;
   if (command.op === 'title') {
@@ -118,7 +110,7 @@ export async function sessionOp(ctx, command, store) {
   }
   return undefined;
 }
-const SESSION_OPS = new Set(['title', 'archive', 'arrangePins']);
+const SESSION_OPS = new Set(['title', 'archive']);
 export function handler(ctx, store) {
   return async (req, res) => {
     let status = 200, payload, extra;

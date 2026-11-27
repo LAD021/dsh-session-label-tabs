@@ -39,12 +39,6 @@ async function start() {
   process.env.DSH_HOME = home;
   const { apply, ROUTE } = await import(pathToFileURL(join(repo, 'index.js')).href);
   const services = {
-    workspaceController: {
-      calls: [],
-      async unpinSession({ sessionId }) { this.calls.push('unpin:' + sessionId); },
-      async pinSession({ sessionId }) { this.calls.push('pin:' + sessionId); },
-    },
-    workspaceRegistry: { pinnedSessionIds: [A, B] },
     profileContext: { name: 'desktop' },
   };
   const listeners = {};
@@ -111,20 +105,6 @@ test('一对话就解除：真实发言解除且不记 released；系统注入�
   const state = await host.api();
   assert.equal(state.snoozes[B], undefined);
   assert.equal(state.released[B], undefined, '人已经回话，不挂「刚解除」标记');
-});
-
-test('arrangePins：按给定顺序让宿主重新置顶；已是这个顺序不再写；order 非法报错', async t => {
-  const host = await start(); t.after(() => host.stop());
-  // 宿主当前置顶 [A, B]，想要 [B, A]：只需把 B 重新置顶（新置顶排最前）
-  const first = await host.api({ op: 'arrangePins', order: [B, A] });
-  assert.equal(first.ok, true);
-  assert.deepEqual(host.services.workspaceController.calls, ['unpin:' + B, 'pin:' + B]);
-  // 模拟宿主的注册表已经更新为新顺序
-  host.services.workspaceRegistry.pinnedSessionIds = [B, A];
-  await host.api({ op: 'arrangePins', order: [B, A] });
-  assert.deepEqual(host.services.workspaceController.calls, ['unpin:' + B, 'pin:' + B], '已合规不再写');
-  const bad = await host.api({ op: 'arrangePins', order: 'nope' });
-  assert.match(bad.error, /order/);
 });
 
 test('鉴权：不带本地令牌的请求被拒', async t => {
