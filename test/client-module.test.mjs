@@ -148,3 +148,19 @@ test('tidyOrders/tidyOrdersFlat：被压制的夹在普通与等待中之间，�
   });
   assert.deepEqual([...ordersBack.w1], ['s-a', 's-b', 's-z1', 's-z2', 's-wait'], '解锁后回普通段（等待中仍沉底）');
 });
+
+test('activeSnoozes：到期的压制不算，会话回普通段', async () => {
+  const module = await load();
+  const now = 10000;
+  const snoozes = { 's-live': now + 60000, 's-due': now - 1, 's-just': now, 's-junk': 'abc' };
+  const active = module.activeSnoozes(snoozes, now);
+  assert.deepEqual([...active.keys()], ['s-live'], '只有还没到期的留下；刚到点、已过期、非法值都回普通段');
+  assert.equal(module.activeSnoozes(undefined, now).size, 0);
+  // 排序闭环：到期后同一条数据排回普通段
+  const snapshot = { ids: ['s-old', 's-due'], byId: { 's-old': { updatedAt: 100 }, 's-due': { updatedAt: 50 } } };
+  const workspaceOf = { 's-old': 'w1', 's-due': 'w1' };
+  const before = module.tidyOrders(snapshot, { snoozed: module.activeSnoozes(snoozes, now - 2), workspaceOf });
+  assert.deepEqual([...before.w1], ['s-old', 's-due'], '压制期间 s-due 沉到普通段之后');
+  const after = module.tidyOrders(snapshot, { snoozed: module.activeSnoozes(snoozes, now + 2), workspaceOf });
+  assert.deepEqual([...after.w1], ['s-due', 's-old'], '到期后按活跃时间回到原位（久未动的在前）');
+});

@@ -89,6 +89,17 @@ window.__ModuleLoader__.load({
       const byUnlock = (left, right) => left.until - right.until || byStaleness(left, right);
       return [...ordinary.sort(byStaleness), ...snoozedList.sort(byUnlock), ...wait.sort(byStaleness)].map(entry => entry.id);
     }
+    /**
+     * 还没到期的压制（会话 id → 解锁毫秒时间戳）。到点的不算，会话立刻回到普通段；
+     * 轮询每 5 秒重算一次，所以解除后最多 5 秒恢复排序。
+     */
+    function activeSnoozes(snoozes, now = Date.now()) {
+      const map = new Map();
+      for (const [sessionId, until] of Object.entries(snoozes || {})) {
+        if (Number(until) > now) map.set(sessionId, Number(until));
+      }
+      return map;
+    }
     // 智能排序写进官方视图存储的自定义排序值：非「最近更新」即走手动账本，
     // 且宿主的顺序同步只在「手动排序」下运行，不会把它冲掉。
     const TIDY_ORDER = 'yxsl-smart-sort';
@@ -162,7 +173,7 @@ window.__ModuleLoader__.load({
 `;
     return {
       // Exposed pure helpers permit regression tests without a browser or private APIs.
-      matches, filterSnapshot, protectOrder, filterSearch, sessionRows, followTarget, freshSessions, tidyOrders, tidyOrdersFlat,
+      matches, filterSnapshot, protectOrder, filterSearch, sessionRows, followTarget, freshSessions, tidyOrders, tidyOrdersFlat, activeSnoozes,
       inject: ['slots', 'contextMenus', 'uiWorkspace'],
       apply(ctx) {
         let alive = true, reading, requestSerial = 0, timer;
@@ -702,14 +713,16 @@ window.__ModuleLoader__.load({
                     }
                     return set;
                   }, [state.tags, state.assignments]);
-                  // 被压制（snooze）中的会话：Host 快照里只留未到期的，到点会被搬进 released。
-                  const snoozed = React.useMemo(() => {
-                    const map = new Map();
-                    for (const [sessionId, until] of Object.entries(state.snoozes || {})) {
-                      map.set(sessionId, Number(until) || 0);
-                    }
-                    return map;
-                  }, [state.snoozes]);
+                  // 被压制（snooze）中的会话：只收还没到期的，到点的立刻回普通段。
+                  const snoozed = React.useMemo(() => activeSnoozes(state.snoozes), [state.snoozes]);
+                  // 置顶块由宿主按「最近置顶在前」排，不读手动账本。带「等待中」的置顶要沉到置顶块末尾，
+                  // 只能请宿主重排（settlePins）。宿主在快照里算好 pinsNeedSettle；同一种置顶顺序只请求一次。
+                  const settledFor = React.useRef('');
+                  const pinKey = JSON.stringify(catalog.pinned || []);
+                  if (tidyOn && catalog.pinsNeedSettle && settledFor.current !== pinKey) {
+                    settledFor.current = pinKey;
+                    api({ op: 'settlePins' }).catch(() => { /* 重排失败：等置顶顺序变了再试 */ });
+                  }
                   const prevSort = React.useRef(null);
                   const prevAccount = React.useRef(null);
                   const lastOrderBy = React.useRef(null);

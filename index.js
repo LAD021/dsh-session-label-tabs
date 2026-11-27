@@ -2,7 +2,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync, watchFile, unwatchFile } from 'node:fs';
-import { openStore, invalid } from './lib/store.js';
+import { openStore, invalid, isUserPrompt, pinsNeedSettle, settlePins, waitingIds } from './lib/store.js';
 import { catalog } from './lib/sessions.js';
 
 export const name = 'session-labels';
@@ -67,8 +67,15 @@ async function body(req) {
  * 缺服务时明确报错，不静默当成标签操作。
  * @returns 已处理时返回结果对象，不是会话操作时返回 undefined。
  */
-export async function sessionOp(ctx, command) {
+export async function sessionOp(ctx, command, store) {
   if (!command || typeof command !== 'object') return undefined;
+  if (command.op === 'settlePins') {
+    const controller = ctx.get('workspaceController');
+    const registry = ctx.get('workspaceRegistry');
+    if (!controller || !registry) throw invalid('宿主的工作区服务不可用，无法重排置顶', 503);
+    await settlePins(controller, registry.pinnedSessionIds, store.snapshot());
+    return { ok: true, pinned: registry.pinnedSessionIds };
+  }
   const sessionId = command.sessionId;
   if (typeof sessionId !== 'string' || !sessionId) return undefined;
   if (command.op === 'title') {
@@ -89,22 +96,24 @@ export async function sessionOp(ctx, command) {
   }
   return undefined;
 }
-const SESSION_OPS = new Set(['title', 'archive']);
+const SESSION_OPS = new Set(['title', 'archive', 'settlePins']);
 export function handler(ctx, store) {
   return async (req, res) => {
     let status = 200, payload, extra;
     try {
       authorize(ctx, req);
       const command = req.method === 'POST' ? await body(req) : undefined;
-      if (req.method === 'GET') payload = store.snapshot();
-      else if (req.method === 'POST' && SESSION_OPS.has(command?.op)) extra = await sessionOp(ctx, command);
+      if (req.method === 'GET') payload = store.sweep();
+      else if (req.method === 'POST' && SESSION_OPS.has(command?.op)) extra = await sessionOp(ctx, command, store);
       else if (req.method === 'POST') payload = store.mutate(command);
       else throw invalid('不支持此请求方法', 405);
-      if (extra) payload = { ...store.snapshot(), ...extra };
+      if (extra) payload = { ...store.sweep(), ...extra };
       if (payload && !payload.error) {
         payload.sessions = catalog(process.env.DSH_HOME || join(homedir(), '.dsh'), Object.keys(payload.assignments || {}));
         // 目标状态：正在跑目标的会话要沉到分组末尾（paused / blocked 弹回来）。
         payload.goals = payload.sessions.goals || {};
+        // 置顶块里带「等待中」的要沉到置顶块末尾；宿主排置顶不看手动账本，客户端据此请求 settlePins。
+        payload.sessions.pinsNeedSettle = pinsNeedSettle(payload.sessions.pinned, waitingIds(payload));
       }
     } catch (error) {
       status = error.status ?? 500;
@@ -199,7 +208,14 @@ export function apply(ctx) {
         try { applyConfig(store, file); } catch (error) { console.warn('[session-label-tabs] 配置应用失败：' + error.message); }
       });
       const stop = scoped.webServer.register({ kind: 'exact', path: ROUTE, handler: handler(scoped, store) });
-      return () => { stop(); unwatchFile(file); store.close(); };
+      // 一旦用户在被压制的会话里说话，就解除它的压制。
+      const offPrompt = scoped.on('session/event', (session, event) => {
+        const id = session?.id ?? session?.header?.id;
+        if (id && isUserPrompt(event) && store.snapshot().snoozes?.[id] !== undefined) {
+          store.mutate({ op: 'unsnooze', sessionId: id, responded: true });
+        }
+      }, { global: true });
+      return () => { if (typeof offPrompt === 'function') offPrompt(); stop(); unwatchFile(file); store.close(); };
     });
   });
 }
