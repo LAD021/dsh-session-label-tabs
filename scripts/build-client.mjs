@@ -16,5 +16,7 @@ const at = current.indexOf(START), end = current.lastIndexOf(END);
 if (at < 0 || end < at) throw new Error('client.js 里找不到 RANK_MODULE 标记区');
 const indent = current.slice(current.lastIndexOf('\n', at) + 1, at);
 const body = [START, ...lines, END].map(line => (line ? indent + line : line)).join('\n');
-writeFileSync(client, current.slice(0, at - indent.length) + body + current.slice(end + END.length));
-console.log('client.js 已内联 lib/rank.js（' + lines.length + ' 行）');
+const next = current.slice(0, at - indent.length) + body + current.slice(end + END.length);
+// 内容没变就不写：client-hmr 盯着这个文件，每写一次线上侧栏就重新挂载一次（闪一下、滚回顶部）
+if (next === current) console.log('client.js 已是最新（' + lines.length + ' 行），没有写入');
+else { writeFileSync(client, next); console.log('client.js 已内联 lib/rank.js（' + lines.length + ' 行）'); }

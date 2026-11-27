@@ -38,10 +38,12 @@ test('正在跑只看回合是否在飞：目标 active 但没在跑的会话，
   assert.deepEqual(rankSessions({ items, running: runningIds({ 版图领域调研: { running: true } }, undefined, T), now: T }), ['数字后端学习', '收集箱', '版图领域调研']);
 });
 
-test('runningIds：回合在飞的，加上一分钟内跑过的；过了一分钟就不算', () => {
+test('runningIds：回合在飞的，加上余量内跑过的；过了余量就不算', () => {
   const ranAt = new Map([['fresh', NOW - 59_000], ['stale', NOW - RUNNING_GRACE_MS], ['spin', NOW - 5000]]);
   assert.deepEqual([...runningIds({}, ranAt, NOW)], ['fresh', 'spin'], '余量内还算在跑');
-  assert.deepEqual([...runningIds({ live: { running: true }, off: { running: false } }, ranAt, NOW + 60_000)], ['live'], '在飞的算，没在飞的过了余量就不算');
+  // 后台任务、目标发起的轮次常隔几分钟（近两天实测中位数 9 分钟）：九分钟前跑过的还在「正在跑」里，不上下跳
+  assert.deepEqual([...runningIds({}, ranAt, NOW + 9 * 60_000)], ['fresh', 'spin'], '九分钟前跑过的还算在跑');
+  assert.deepEqual([...runningIds({ live: { running: true }, off: { running: false } }, ranAt, NOW + RUNNING_GRACE_MS)], ['live'], '在飞的算，没在飞的过了余量就不算');
   assert.deepEqual([...runningIds()], []);
 });
 
