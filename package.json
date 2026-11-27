@@ -48,7 +48,8 @@
     "dsh": ">=0.2.2-rc.1"
   },
   "scripts": {
-    "test": "node --test test/*.test.mjs"
+    "test": "node --test test/*.test.mjs",
+    "build:client": "node scripts/build-client.mjs"
   },
   "keywords": [
     "dsh-plugin",

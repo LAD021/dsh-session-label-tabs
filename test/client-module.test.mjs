@@ -88,79 +88,10 @@ test('freshSessions 只返回比上一轮新出现的 id', async () => {
   assert.deepEqual(fresh(new Set(['a']), undefined), []);
 });
 
-test('tidyOrders：置顶不写、普通按时间正序（久未回复在前）、等待中沉底', async () => {
+test('客户端导出的排序模块能跑（内联自 lib/rank.js，行为测试在 rank.test.mjs）', async () => {
   const module = await load();
-  const snapshot = {
-    ids: ['s-old', 's-new', 's-pin', 's-wait-new', 's-wait-old', 's-other-ws', 's-blank'],
-    byId: {
-      's-old': { updatedAt: 100 },
-      's-new': { updatedAt: 300 },
-      's-pin': { updatedAt: 900 },
-      's-wait-new': { updatedAt: 200 },
-      's-wait-old': { updatedAt: 50 },
-      's-other-ws': { updatedAt: 400 },
-      's-blank': { updatedAt: 999, blank: true },
-    },
-  };
-  const orders = module.tidyOrders(snapshot, {
-    pinned: new Set(['s-pin']),
-    waiting: new Set(['s-wait-new', 's-wait-old']),
-    workspaceOf: {
-      's-old': 'w1', 's-new': 'w1', 's-pin': 'w1',
-      's-wait-new': 'w1', 's-wait-old': 'w1', 's-other-ws': 'w2',
-    },
-  });
-  assert.deepEqual([...orders.w1], ['s-old', 's-new', 's-wait-old', 's-wait-new'], '普通按时间正序（久未回复在前），等待中同样正序沉底，置顶不进手动顺序');
-  assert.deepEqual([...orders.w2], ['s-other-ws'], '别的工区各自排各自的');
-  assert.equal(orders.w1.includes('s-pin'), false, '置顶交给宿主放最前');
-  assert.equal(orders.w1.includes('s-blank'), false, '空白会话不参与排序');
-});
-
-test('tidyOrders/tidyOrdersFlat：被压制的夹在普通与等待中之间，按解锁时间升序', async () => {
-  const module = await load();
-  const snapshot = {
-    ids: ['s-a', 's-b', 's-z1', 's-z2', 's-wait'],
-    byId: {
-      's-a': { updatedAt: 100 },
-      's-b': { updatedAt: 200 },
-      's-z1': { updatedAt: 300 },
-      's-z2': { updatedAt: 400 },
-      's-wait': { updatedAt: 50 },
-    },
-  };
-  const snoozed = new Map([['s-z2', 2000], ['s-z1', 1000]]);
-  const orders = module.tidyOrders(snapshot, {
-    waiting: new Set(['s-wait']),
-    snoozed,
-    workspaceOf: Object.fromEntries(snapshot.ids.map(id => [id, 'w1'])),
-  });
-  assert.deepEqual([...orders.w1], ['s-a', 's-b', 's-z1', 's-z2', 's-wait'],
-    '普通旧→新在前；压制段按解锁时间升序（s-z1 先解锁在前，不按活跃时间）；等待中沉底');
-
-  const flat = module.tidyOrdersFlat(snapshot, { waiting: new Set(['s-wait']), snoozed });
-  assert.deepEqual([...flat], ['s-a', 's-b', 's-z1', 's-z2', 's-wait'], 'flat 同款规则');
-
-  // 解锁后（不再在 snoozes 里）回到普通段，按活跃时间排
-  const ordersBack = module.tidyOrders(snapshot, {
-    waiting: new Set(['s-wait']),
-    snoozed: new Map(),
-    workspaceOf: Object.fromEntries(snapshot.ids.map(id => [id, 'w1'])),
-  });
-  assert.deepEqual([...ordersBack.w1], ['s-a', 's-b', 's-z1', 's-z2', 's-wait'], '解锁后回普通段（等待中仍沉底）');
-});
-
-test('activeSnoozes：到期的压制不算，会话回普通段', async () => {
-  const module = await load();
-  const now = 10000;
-  const snoozes = { 's-live': now + 60000, 's-due': now - 1, 's-just': now, 's-junk': 'abc' };
-  const active = module.activeSnoozes(snoozes, now);
-  assert.deepEqual([...active.keys()], ['s-live'], '只有还没到期的留下；刚到点、已过期、非法值都回普通段');
-  assert.equal(module.activeSnoozes(undefined, now).size, 0);
-  // 排序闭环：到期后同一条数据排回普通段
-  const snapshot = { ids: ['s-old', 's-due'], byId: { 's-old': { updatedAt: 100 }, 's-due': { updatedAt: 50 } } };
-  const workspaceOf = { 's-old': 'w1', 's-due': 'w1' };
-  const before = module.tidyOrders(snapshot, { snoozed: module.activeSnoozes(snoozes, now - 2), workspaceOf });
-  assert.deepEqual([...before.w1], ['s-old', 's-due'], '压制期间 s-due 沉到普通段之后');
-  const after = module.tidyOrders(snapshot, { snoozed: module.activeSnoozes(snoozes, now + 2), workspaceOf });
-  assert.deepEqual([...after.w1], ['s-due', 's-old'], '到期后按活跃时间回到原位（久未动的在前）');
+  // 模块在 vm 沙箱里，数组原型不同：摊开成新数组再比。
+  assert.deepEqual([...module.rankSessions({ items: [{ sessionId: 'old', updatedAt: 1 }, { sessionId: 'new', updatedAt: 9 }, { sessionId: 'held', updatedAt: 5 }],
+    snoozes: { held: Date.now() + 60000 }, now: Date.now() })], ['old', 'new', 'held']);
+  assert.equal(typeof module.unlockLabel, 'function');
 });

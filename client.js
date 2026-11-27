@@ -37,62 +37,22 @@ window.__ModuleLoader__.load({
       if (!Array.isArray(ids) || typeof seen?.has !== 'function') return [];
       return ids.filter(id => !seen.has(id));
     }
-    /**
-     * 智能排序的顺序：置顶由宿主自己排在前面，这里只排后面三段——
-     * 普通会话（按时间正序，久未动的在前）在上，被压制（按解锁时间升序）居中，
-     * 带「等待中」标签的会话沉底。
-     * @param {Map<string, number>} snoozed 会话 id → 解锁毫秒时间戳（压制中的会话夹在普通与等待中之间）
-     * @returns {Record<string, string[]>} 工作区 id → 该工作区的会话 id 顺序
-     */
-    function tidyOrders(snapshot, { pinned = new Set(), waiting = new Set(), snoozed = new Map(), workspaceOf = {} } = {}) {
-      if (!snapshot || !Array.isArray(snapshot.ids) || !snapshot.byId) return {};
-      const buckets = new Map();
-      for (const id of snapshot.ids) {
-        const summary = snapshot.byId[id];
-        if (!summary || summary.blank) continue;      // 空白新会话由宿主钉在首位，不参与排序
-        if (pinned.has(id)) continue;                  // 置顶由宿主自己放前面，写进手动顺序会把它挤下去
-        const workspaceId = workspaceOf[id];
-        if (typeof workspaceId !== 'string' || workspaceId === '') continue;
-        if (!buckets.has(workspaceId)) buckets.set(workspaceId, { ordinary: [], snoozed: [], waiting: [] });
-        const bucket = buckets.get(workspaceId);
-        const at = Number(summary.updatedAt) || 0;
-        if (waiting.has(id)) bucket.waiting.push({ id, at });
-        else if (snoozed.has(id)) bucket.snoozed.push({ id, at, until: Number(snoozed.get(id)) || 0 });
-        else bucket.ordinary.push({ id, at });
-      }
-      // 这个视图是「该回谁」清单：越久没动的越靠上，所以按时间正序（旧的在前）；
-      // 被压制的段按「谁先解锁谁在前」，解锁先后比活跃时间优先。
-      const byStaleness = (left, right) => left.at - right.at || (left.id < right.id ? -1 : 1);
-      const byUnlock = (left, right) => left.until - right.until || byStaleness(left, right);
-      const orders = {};
-      for (const [workspaceId, bucket] of buckets) {
-        orders[workspaceId] = [...bucket.ordinary.sort(byStaleness), ...bucket.snoozed.sort(byUnlock), ...bucket.waiting.sort(byStaleness)].map(entry => entry.id);
-      }
-      return orders;
-    }
-    /** flat（单一列表）分组的同款规则：置顶交给宿主，普通旧→新在前、被压制按解锁时间居中、「等待中」沉底。 */
-    function tidyOrdersFlat(snapshot, { pinned = new Set(), waiting = new Set(), snoozed = new Map() } = {}) {
-      if (!snapshot || !Array.isArray(snapshot.ids) || !snapshot.byId) return [];
-      const ordinary = [];
-      const snoozedList = [];
-      const wait = [];
-      for (const id of snapshot.ids) {
-        const summary = snapshot.byId[id];
-        if (!summary || summary.blank) continue;
-        if (pinned.has(id)) continue;
-        const at = Number(summary.updatedAt) || 0;
-        if (waiting.has(id)) wait.push({ id, at });
-        else if (snoozed.has(id)) snoozedList.push({ id, at, until: Number(snoozed.get(id)) || 0 });
-        else ordinary.push({ id, at });
-      }
-      const byStaleness = (left, right) => left.at - right.at || (left.id < right.id ? -1 : 1);
-      const byUnlock = (left, right) => left.until - right.until || byStaleness(left, right);
-      return [...ordinary.sort(byStaleness), ...snoozedList.sort(byUnlock), ...wait.sort(byStaleness)].map(entry => entry.id);
-    }
-    /**
-     * 还没到期的压制（会话 id → 解锁毫秒时间戳）。到点的不算，会话立刻回到普通段；
-     * 轮询每 5 秒重算一次，所以解除后最多 5 秒恢复排序。
-     */
+    /* RANK_MODULE_START（由 scripts/build-client.mjs 从 lib/rank.js 生成，不要手改） */
+    // 会话排序规则——唯一的一份实现。
+    // 宿主直接 import；客户端由 scripts/build-client.mjs 把本文件内联进 client.js 的
+    // /* RANK_MODULE_START */ … /* RANK_MODULE_END */ 之间（test/rank.test.mjs 校验两边一致）。
+    //
+    // 智能排序：
+    //   置顶块（宿主自己排；带「等待中」的置顶由 settlePins 沉到置顶块末尾）
+    //   → 需要我反馈（目标受阻 / 暂停，或会话停在等你回答）
+    //   → 正在跑（目标在转圈，或回合进行中）
+    //   → 其余
+    //   → 被压制（先解锁的在前）
+    //   → 等待中
+    // 每一段内部都按「越久没动越靠上」排。到点的压制不算压制，会话立刻回到它该在的段。
+    // 按工作区分组时，每个工作区各自排各自的。
+
+    /** 还没到期的压制：会话 id → 解锁毫秒时间戳。 */
     function activeSnoozes(snoozes, now = Date.now()) {
       const map = new Map();
       for (const [sessionId, until] of Object.entries(snoozes || {})) {
@@ -100,6 +60,72 @@ window.__ModuleLoader__.load({
       }
       return map;
     }
+
+    /** 最近一个解锁时刻；没有压制中的会话返回 0。用来定时重算。 */
+    function nextUnlock(snoozes, now = Date.now()) {
+      let at = 0;
+      for (const until of activeSnoozes(snoozes, now).values()) if (!at || until < at) at = until;
+      return at;
+    }
+
+    /** 行上的解封时间：当天只写 HH:MM，跨天写 M/D HH:MM。 */
+    function unlockLabel(until) {
+      const when = new Date(until), pad = value => String(value).padStart(2, '0');
+      const time = `${pad(when.getHours())}:${pad(when.getMinutes())}`;
+      const now = new Date();
+      const sameDay = when.getFullYear() === now.getFullYear() && when.getMonth() === now.getMonth() && when.getDate() === now.getDate();
+      return `（${sameDay ? '' : `${when.getMonth() + 1}/${when.getDate()} `}${time} 解锁）`;
+    }
+
+    /** 需要我反馈：目标受阻 / 暂停，或会话停在等你回答上。 */
+    function needsMe(id, goals, live) {
+      return goals[id] === 'blocked' || goals[id] === 'paused' || live?.[id]?.pendingInteraction !== undefined;
+    }
+
+    /** 正在跑：目标在转圈，或回合进行中。 */
+    function isRunning(id, goals, live) {
+      return goals[id] === 'active' || live?.[id]?.running === true;
+    }
+
+    /**
+     * 排会话。每次都用当前的 now 现算，不存结果。
+     * @param items      [{ sessionId, updatedAt, blank }]，侧栏可见的会话
+     * @param pinned     置顶的会话 id（置顶块由宿主排，这里跳过）
+     * @param waiting    带「等待中」标签的会话 id 集合
+     * @param snoozes    { 会话 id: 解锁毫秒时间戳 }，原样传入，到期的这里会滤掉
+     * @param goals      { 会话 id: 目标状态 }，来自宿主快照
+     * @param live       { 会话 id: { pendingInteraction, running } }，侧栏的实时会话状态，可不给
+     * @param byWorkspace { 会话 id: 工作区 id }；给了就按工作区分组排，不给就排成一条
+     * @returns 单列表时是会话 id 数组；按工作区分组时是 { 工作区 id: 会话 id 数组 }
+     */
+    function rankSessions({ items, pinned = [], waiting = new Set(), snoozes = {}, goals = {}, live, now = Date.now(), byWorkspace }) {
+      const pinnedIds = new Set(pinned);
+      const held = activeSnoozes(snoozes, now);
+      const stale = (left, right) => left.at - right.at || (left.id < right.id ? -1 : 1);
+      const buckets = new Map();
+      for (const item of items) {
+        const id = item.sessionId;
+        if (item.blank || pinnedIds.has(id)) continue;
+        const key = byWorkspace ? byWorkspace[id] : '';
+        if (typeof key !== 'string' || (byWorkspace && key === '')) continue;
+        if (!buckets.has(key)) buckets.set(key, { live: [], held: [], waiting: [] });
+        const bucket = buckets.get(key);
+        const entry = { id, at: Number(item.updatedAt) || 0 };
+        if (waiting.has(id)) bucket.waiting.push(entry);
+        else if (held.has(id)) bucket.held.push({ ...entry, until: held.get(id) });
+        else bucket.live.push({ ...entry, rank: needsMe(id, goals, live) ? 0 : isRunning(id, goals, live) ? 1 : 2 });
+      }
+      const ordered = {};
+      for (const [key, bucket] of buckets) {
+        ordered[key] = [
+          ...bucket.live.sort((left, right) => left.rank - right.rank || stale(left, right)),
+          ...bucket.held.sort((left, right) => left.until - right.until || stale(left, right)),
+          ...bucket.waiting.sort(stale),
+        ].map(entry => entry.id);
+      }
+      return byWorkspace ? ordered : (ordered[''] || []);
+    }
+    /* RANK_MODULE_END */
     // 智能排序写进官方视图存储的自定义排序值：非「最近更新」即走手动账本，
     // 且宿主的顺序同步只在「手动排序」下运行，不会把它冲掉。
     const TIDY_ORDER = 'yxsl-smart-sort';
@@ -149,7 +175,7 @@ window.__ModuleLoader__.load({
 .yxsl-settings{max-width:760px;font-size:13px;line-height:1.5}.yxsl-lead{display:flex;flex-direction:column;gap:4px;margin:0 0 4px}.yxsl-actions{display:flex;padding-top:12px}.yxsl-card{padding:4px 0 0}.yxsl-field{display:flex;flex-direction:column;gap:6px;padding:12px 0;border-bottom:0.5px solid var(--dsw-alias-border-l2,#8883)}.yxsl-fieldhead{display:flex;align-items:center;gap:8px}.yxsl-label{flex:1;min-width:0;font-size:13px;font-weight:500;line-height:1.5}.yxsl-tagrow{display:flex;align-items:center;gap:8px;padding:10px 0;border-bottom:0.5px solid var(--dsw-alias-border-l2,#8882)}.yxsl-tagrow:last-child{border-bottom:0}.yxsl-order{display:inline-flex}.yxsl-order button{width:24px;height:24px;padding:0}.yxsl button.yxsl-count,.yxsl span.yxsl-count{border:0;background:none;padding:0;font-size:12px;line-height:1.5;font-weight:400;color:var(--dsw-alias-label-tertiary,#888);opacity:1;text-align:left}.yxsl button.yxsl-unlink{width:22px;height:22px;padding:0;display:inline-flex;align-items:center;justify-content:center;line-height:0;flex:none;color:var(--dsw-alias-label-tertiary,#888)}.yxsl-sessions{display:flex;flex-direction:column;padding:2px 0 8px}.yxsl-session{display:flex;align-items:center;gap:8px;min-width:0;padding:6px 0}.yxsl-session b{font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.yxsl-mark{flex:none;border-radius:4px;padding:0 5px;font-size:11px;line-height:18px;color:var(--dsw-alias-label-secondary,#666);background:var(--dsw-alias-bg-layer-4,#8881)}
 .yxsl-backdrop{position:fixed;inset:0;z-index:2200;background:#0004;display:grid;place-items:center;padding:20px}.yxsl-dialog{background:var(--dsw-specific-menu,#fff);color:var(--dsw-alias-label-primary,#222);border:1px solid var(--dsw-alias-border-l1,#8884);border-radius:16px;padding:22px;width:min(440px,100%);max-height:85vh;overflow:auto;box-shadow:0 20px 80px #0004;font-size:13px;line-height:1.5}.yxsl-dialog h2{font-size:15px;font-weight:600;margin:0}.yxsl-error{color:var(--dsw-alias-label-error,#e44848);font-size:12px;line-height:1.5;white-space:pre-wrap}.yxsl-danger{color:var(--dsw-alias-label-error,#e44848)!important}
 .yxsl-filter{padding:0;font-size:13px;line-height:20px;font-weight:400;color:var(--dsw-alias-label-primary)}.yxsl-filter:before{content:'';display:block;height:.5px;margin:3px 8px;background:var(--dsw-alias-border-l2,#8883)}.yxsl-filterlabel,.yxsl-filterhint{padding:3px 8px;font-size:11px;line-height:15px;font-weight:400;color:var(--dsw-alias-label-tertiary,#888)}.yxsl-filterhint{margin:0}.yxsl-filterlist{max-height:210px;overflow:auto;display:flex;flex-direction:column}.yxsl-filteritem{border:0;background:transparent;text-align:left;display:flex;align-items:center;gap:6px;width:100%;min-height:30px;padding:4px 8px;border-radius:var(--dsw-radius-md,8px);font-size:13px;line-height:20px;font-weight:400}.yxsl-filteritem:hover,.yxsl-filteritem:focus-visible{background:var(--dsw-alias-interactive-bg-hover,#8882);outline:none}.yxsl-filtericon,.yxsl-filtercheck{display:inline-flex;flex:none;width:14px;height:14px;align-items:center;justify-content:center}.yxsl-filtercheck{margin-inline-start:auto}.yxsl-filter select{height:30px;font-size:13px;line-height:20px}
-.yxsl-marks{display:inline-flex;gap:3px;align-items:center;flex:none}.yxsl-title-color{color:var(--yxsl-color)!important}
+.yxsl-marks{display:inline-flex;gap:3px;align-items:center;flex:none}.yxsl-snooze{margin-left:6px;font-size:11px;line-height:16px;color:var(--dsw-alias-label-tertiary,#8e8e93);white-space:nowrap}.yxsl-title-color{color:var(--yxsl-color)!important}
 .yxsl-row-action{flex:none;display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;margin:-4px;border:0;border-radius:var(--dsw-radius-xs);padding:0;background:transparent;cursor:pointer;color:var(--dsw-alias-label-tertiary)}.yxsl-row-action:focus-visible{outline-offset:-2px}@media (hover:hover){.yxsl-row-action:hover{color:var(--dsw-alias-label-primary)}}
 .yxsl-empty{padding:18px 0;text-align:center;color:var(--dsw-alias-label-tertiary,#888)}
 .yxsl-shell{display:flex;align-items:stretch;flex:1 1 auto;width:100%;height:100%;min-width:0;min-height:0}
@@ -173,7 +199,7 @@ window.__ModuleLoader__.load({
 `;
     return {
       // Exposed pure helpers permit regression tests without a browser or private APIs.
-      matches, filterSnapshot, protectOrder, filterSearch, sessionRows, followTarget, freshSessions, tidyOrders, tidyOrdersFlat, activeSnoozes,
+      matches, filterSnapshot, protectOrder, filterSearch, sessionRows, followTarget, freshSessions, rankSessions, activeSnoozes, nextUnlock, unlockLabel,
       inject: ['slots', 'contextMenus', 'uiWorkspace'],
       apply(ctx) {
         let alive = true, reading, requestSerial = 0, timer;
@@ -468,10 +494,15 @@ window.__ModuleLoader__.load({
           const ids = new Set(idsFor(state, sessionId));
           const tags = state.tags.filter(tag => ids.has(tag.id));
           const shown = state.appearance === 'marks' ? tags : tags.slice(1);
-          if (!shown.length) return null;
+          const until = Number(state.snoozes?.[sessionId]);
+          const held = until > Date.now();
+          if (!shown.length && !held) return null;
           const label = shown.map(tag => tag.name).join('、');
-          return h('span', { className: 'yxsl-marks', title: label, 'aria-label': `标签：${label}` },
-            ...shown.map(tag => h(TagIcon, { key: tag.id, size: 12, color: tone(tag.color), filled: true })));
+          return h(React.Fragment, {},
+            shown.length > 0 && h('span', { className: 'yxsl-marks', title: label, 'aria-label': `标签：${label}` },
+              ...shown.map(tag => h(TagIcon, { key: tag.id, size: 12, color: tone(tag.color), filled: true }))),
+            // 被压制（snooze）的会话：行尾写解封时间，到点自动消失。
+            held && h('span', { className: 'yxsl-snooze', 'data-yxsl-snooze': sessionId, title: '已压制，到点自动解除；在这个会话里说话也会立刻解除' }, unlockLabel(until)));
         }
         function TagButton({ sessionId, displayTitle }) {
           const active = useSource(ctx.contextMenus.active);
@@ -713,8 +744,7 @@ window.__ModuleLoader__.load({
                     }
                     return set;
                   }, [state.tags, state.assignments]);
-                  // 被压制（snooze）中的会话：只收还没到期的，到点的立刻回普通段。
-                  const snoozed = React.useMemo(() => activeSnoozes(state.snoozes), [state.snoozes]);
+                  const goals = state.goals || {};
                   // 置顶块由宿主按「最近置顶在前」排，不读手动账本。带「等待中」的置顶要沉到置顶块末尾，
                   // 只能请宿主重排（settlePins）。宿主在快照里算好 pinsNeedSettle；同一种置顶顺序只请求一次。
                   const settledFor = React.useRef('');
@@ -747,12 +777,10 @@ window.__ModuleLoader__.load({
                       prevAccount.current = JSON.parse(JSON.stringify(cur.sessionOrderByAccount ?? {}));
                       lastOrderBy.current = cur.orderBy;
                     }
-                    const snap = { ids: catalog.items.map(item => item.sessionId), byId: Object.fromEntries(catalog.items.map(item => [item.sessionId, { updatedAt: item.updatedAt || 0, blank: item.blank === true }])) };
+                    // 规则在 lib/rank.js（内联在文件顶部），每次用当前时间现算。
                     // 单一列表（flat）用专用键写一条总顺序；按工作区分组时每工作区各写一条。
-                    const flat = cur.groupBy === 'flat';
-                    const patch = flat
-                      ? { [FLAT_ORDER_KEY]: tidyOrdersFlat(snap, { pinned, waiting, snoozed }) }
-                      : (() => { const per = tidyOrders(snap, { pinned, waiting, snoozed, workspaceOf }); return Object.fromEntries(Object.entries(per).map(([k, v]) => [k, v.slice()])); })();
+                    const ranked = rankSessions({ items: catalog.items, pinned, waiting, snoozes: state.snoozes, goals, live: rawSnapshot?.byId, byWorkspace: cur.groupBy === 'flat' ? undefined : workspaceOf });
+                    const patch = cur.groupBy === 'flat' ? { [FLAT_ORDER_KEY]: ranked } : ranked;
                     const keys = Object.keys(patch);
                     if (!keys.length || keys.every(key => !(patch[key] ?? []).length)) return;
                     const account = { ...cur.sessionOrderByAccount };
@@ -760,7 +788,14 @@ window.__ModuleLoader__.load({
                     const same = cur.orderBy === TIDY_ORDER && keys.every(key => JSON.stringify(cur.sessionOrderByAccount[key] ?? []) === JSON.stringify(account[key]));
                     if (same) return;
                     view.store.set({ ...cur, orderBy: TIDY_ORDER, sessionOrderByAccount: account });
-                  }, [view, tidyOn, catalog.items, catalog.pinned, catalog.workspaceOf, state.tags, state.assignments, snoozed, f]);
+                  }, [view, tidyOn, catalog.items, catalog.pinned, catalog.workspaceOf, state.tags, state.assignments, state.snoozes, goals, rawSnapshot, f]);
+                  // 适时演算：最近一个解锁时刻一到就立刻重拉快照重排，不等下一轮 5 秒轮询。
+                  React.useEffect(() => {
+                    const at = nextUnlock(state.snoozes);
+                    if (!at) return;
+                    const timer = setTimeout(() => { void refresh(); }, Math.max(0, at - Date.now() + 50));
+                    return () => clearTimeout(timer);
+                  }, [state.snoozes]);
                   // HOTFIX 2026-11-25: 旧实现把 useSessions + useMemo 塞进 useCallback，
                   // 宿主调用时等于 Hook 套 Hook；dsh 0.2.2-rc.5 上会拿到空快照，把原生列表清空。
                   // 现在改为：顶层只取一次原始快照（rawSnapshot），过滤结果用 useMemo 算好，
