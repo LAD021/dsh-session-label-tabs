@@ -60,8 +60,9 @@ test('按工作区分组：每个工作区各排各的，没归属的跳过', ()
 });
 
 test('客户端内联的排序模块与 lib/rank.js 一致（改了 lib/rank.js 要跑 scripts/build-client.mjs）', () => {
-  const source = readFileSync(new URL('../lib/rank.js', import.meta.url), 'utf8');
-  const client = readFileSync(new URL('../client.js', import.meta.url), 'utf8');
+  // 换行符归一：克隆可能按 CRLF 检出，比较前两边都换成 LF。
+  const source = readFileSync(new URL('../lib/rank.js', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+  const client = readFileSync(new URL('../client.js', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
   const inlined = /\/\* RANK_MODULE_START[^\n]*\n([\s\S]*?)\n *\/\* RANK_MODULE_END \*\//.exec(client);
   assert.ok(inlined, 'client.js 里没有 RANK_MODULE 标记区');
   const expected = source.trimEnd().replace(/^export (function|const) /gm, '$1 ').split('\n').map(line => (line ? `    ${line}` : line)).join('\n');

@@ -8,8 +8,9 @@ const START = '/* RANK_MODULE_START（由 scripts/build-client.mjs 从 lib/rank.
 const END = '/* RANK_MODULE_END */';
 
 // 客户端模块里函数体缩进 4 个空格；export 在内联时去掉（客户端工厂自己导出）。
-const lines = readFileSync(rank, 'utf8').trimEnd().replace(/^export (function|const) /gm, '$1 ').split('\n');
-const current = readFileSync(client, 'utf8');
+// 换行符统一成 LF：克隆若按 CRLF 检出，空行会带 \r 而被当成非空行加上缩进。
+const lines = readFileSync(rank, 'utf8').replace(/\r\n/g, '\n').trimEnd().replace(/^export (function|const) /gm, '$1 ').split('\n');
+const current = readFileSync(client, 'utf8').replace(/\r\n/g, '\n');
 // 结尾标记取最后一次出现：内联进来的模块自己的头注释里也会写到它。
 const at = current.indexOf(START), end = current.lastIndexOf(END);
 if (at < 0 || end < at) throw new Error('client.js 里找不到 RANK_MODULE 标记区');
