@@ -49,3 +49,16 @@ GET  /youxia-session-labels/api   → 返回里带 "snoozes": { "<id>": <毫秒�
 - [x] CLI `scripts/labels.mjs snooze|unsnooze`（支持 +90m / +2h / +3d / 14:00 / ISO）
 - [x] fork 侧边栏排序三段 + 行上「（HH:MM 解锁）」
 - [ ] 旧插件那套排序同步（若回退到旧侧栏，则只有排序没有显示改写）
+## 组内三段（2026-11-27 追加）
+
+不再按「目标模式 / 任务模式」分开写逻辑，只看会话的**当前状态**：
+
+| 段 | 判定 | 依据字段 |
+|---|---|---|
+| ① 需要我反馈 | 目标受阻/暂停，或会话停在等你回答上 | `goals[id] ∈ {blocked, paused}` 或 `byId[id].pendingInteraction !== undefined` |
+| ② 正在跑 | 目标在转圈，或回合进行中 | `goals[id] === 'active'` 或 `byId[id].running` |
+| ③ 其余 | 按「越久没动越靠上」 | `updatedAt` 升序 |
+
+整体顺序：置顶 → ① → ② → ③ → 被压制（按解锁时间）→ 等待中。
+
+所以「目标受阻/暂停」会自动弹回①，目标在跑就落到②，不会出现「目标一直不反馈却占着前排」。

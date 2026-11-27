@@ -2307,7 +2307,7 @@ var import_react4 = require("react");
 var TAGS_ENDPOINT = "/youxia-session-labels/api";
 var ENDPOINT = TAGS_ENDPOINT;
 var SELECTION_KEY = "youxia-session-labels:selected";
-var EMPTY = { tags: [], assignments: {}, sessions: { empty: [] }, snoozes: {} };
+var EMPTY = { tags: [], assignments: {}, sessions: { empty: [] }, snoozes: {}, goals: {}, released: {} };
 var cached = EMPTY;
 function readSelection() {
   try {
@@ -2357,7 +2357,9 @@ function useTags() {
           tags: value.tags,
           assignments: value.assignments ?? {},
           sessions: { empty: value.sessions?.empty ?? [] },
-          snoozes: value.snoozes ?? {}
+          snoozes: value.snoozes ?? {},
+          goals: value.goals ?? {},
+          released: value.released ?? {}
         };
         setSnapshot(cached);
       } catch {
@@ -3432,7 +3434,14 @@ function WorkspaceBrowser({
       const live = rest.filter((id) => !waiting.has(id) && snoozedUntil(id) === 0);
       const held = rest.filter((id) => !waiting.has(id) && snoozedUntil(id) > 0).sort((left, right) => snoozedUntil(left) - snoozedUntil(right));
       const deferred = rest.filter((id) => waiting.has(id)).sort((left, right) => recency(left) - recency(right));
-      const ordinary = live.sort((left, right) => recency(left) - recency(right));
+      const goals = tagSnapshot.goals ?? {};
+      const needsMe = (id) => goals[id] === "blocked" || goals[id] === "paused" || list.byId[id]?.pendingInteraction !== void 0;
+      const spinning = (id) => goals[id] === "active" || list.byId[id]?.running === true;
+      const rank = (id) => needsMe(id) ? 0 : spinning(id) ? 1 : 2;
+      const ordinary = live.sort((left, right) => {
+        const byRank = rank(left) - rank(right);
+        return byRank !== 0 ? byRank : recency(left) - recency(right);
+      });
       return [...pinned, ...ordinary, ...held, ...deferred];
     };
   }, [list.byId, pinnedSessionIds, tagSnapshot]);
@@ -3467,14 +3476,24 @@ function WorkspaceBrowser({
     );
   }, [currentBlank, flatMemberIds, list.byId, orderBy, orderState, sessionOrderByAccount]);
   const snoozes = tagSnapshot.snoozes ?? {};
+  const releasedSnapshot = tagSnapshot.released ?? {};
   (0, import_react7.useEffect)(() => {
-    if (Object.keys(snoozes).length === 0) return;
+    if (Object.keys(snoozes).length === 0 && Object.keys(releasedSnapshot).length === 0) return;
     const pad = (value) => String(value).padStart(2, "0");
     const label = (until) => {
       const when = new Date(until);
       const today = /* @__PURE__ */ new Date();
       const sameDay = when.getFullYear() === today.getFullYear() && when.getMonth() === today.getMonth() && when.getDate() === today.getDate();
       return sameDay ? `\uFF08${pad(when.getHours())}:${pad(when.getMinutes())} \u89E3\u9501\uFF09` : `\uFF08${when.getMonth() + 1}/${when.getDate()} ${pad(when.getHours())}:${pad(when.getMinutes())} \u89E3\u9501\uFF09`;
+    };
+    const released = tagSnapshot.released ?? {};
+    const releasedBadge = () => {
+      const badge = document.createElement("span");
+      badge.setAttribute("data-yxsl-released", "1");
+      badge.title = "\u521A\u89E3\u9664\u538B\u5236\uFF0C\u8FD8\u6CA1\u6709\u4F60\u7684\u53CD\u9988";
+      badge.style.cssText = "display:inline-flex;align-items:center;margin-left:4px;color:#FBBF24;vertical-align:middle";
+      badge.innerHTML = '<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.2 8a5 5 0 1 0 1.7-3.8"/><path d="M3 3.4v3.3h3.3"/></svg>';
+      return badge;
     };
     const paint = () => {
       const now = Date.now();
@@ -3490,6 +3509,12 @@ function WorkspaceBrowser({
           cell.textContent = cell.dataset.yxslOriginal;
           delete cell.dataset.yxslOriginal;
         }
+        const since = released[sessionId];
+        const updatedAt = Number(list.byId[sessionId]?.updatedAt ?? 0);
+        const showBadge = typeof since === "number" && !(typeof until === "number" && until > now) && (updatedAt === 0 || updatedAt <= since);
+        const existing = cell.parentElement?.querySelector?.("[data-yxsl-released]") ?? null;
+        if (showBadge && !existing) cell.after(releasedBadge());
+        else if (!showBadge && existing) existing.remove();
       }
     };
     paint();
@@ -3497,7 +3522,7 @@ function WorkspaceBrowser({
     return () => {
       window.clearInterval(timer);
     };
-  }, [snoozes]);
+  }, [snoozes, releasedSnapshot, list.byId]);
   const tagVisible = (0, import_react7.useMemo)(() => {
     if (tagSelection === "all") return null;
     return (sessionId) => list.byId[sessionId]?.blank === true || tagAllows(tagSnapshot, tagSelection, sessionId);

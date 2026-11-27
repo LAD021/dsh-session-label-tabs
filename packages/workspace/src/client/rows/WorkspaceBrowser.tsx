@@ -1063,7 +1063,20 @@ export function WorkspaceBrowser({
       const held = rest.filter(id => !waiting.has(id) && snoozedUntil(id) > 0)
         .sort((left, right) => snoozedUntil(left) - snoozedUntil(right))
       const deferred = rest.filter(id => waiting.has(id)).sort((left, right) => recency(left) - recency(right))
-      const ordinary = live.sort((left, right) => recency(left) - recency(right))
+      // 组内三段（不按「目标/任务」分模式，只看会话当前状态）：
+      //   ① 需要我反馈：目标受阻/暂停，或回合停在我这边；
+      //   ② 正在跑：目标在转圈、回合进行中；
+      //   ③ 其余：按「越久没动越靠上」。
+      const goals = (tagSnapshot.goals ?? {}) as Record<string, string>
+      const needsMe = (id: SessionId): boolean => goals[id] === 'blocked' || goals[id] === 'paused'
+        // 会话正停在「等你回答」上（提问 / 审批）也算需要我反馈。
+        || list.byId[id]?.pendingInteraction !== undefined
+      const spinning = (id: SessionId): boolean => goals[id] === 'active' || list.byId[id]?.running === true
+      const rank = (id: SessionId): number => (needsMe(id) ? 0 : spinning(id) ? 1 : 2)
+      const ordinary = live.sort((left, right) => {
+        const byRank = rank(left) - rank(right)
+        return byRank !== 0 ? byRank : recency(left) - recency(right)
+      })
       return [...pinned, ...ordinary, ...held, ...deferred]
     }
   }, [list.byId, pinnedSessionIds, tagSnapshot])
@@ -1112,8 +1125,9 @@ export function WorkspaceBrowser({
   // 被压制的会话：把行上的相对时间换成「（HH:MM 解锁）」，解锁后自动还原。
   // 官方行组件不暴露时间节点的 props，这里按行 key 打补丁（和着色同一套路）。
   const snoozes = tagSnapshot.snoozes ?? {}
+  const releasedSnapshot = tagSnapshot.released ?? {}
   useEffect(() => {
-    if (Object.keys(snoozes).length === 0) return
+    if (Object.keys(snoozes).length === 0 && Object.keys(releasedSnapshot).length === 0) return
     const pad = (value: number): string => String(value).padStart(2, '0')
     const label = (until: number): string => {
       const when = new Date(until)
@@ -1121,6 +1135,16 @@ export function WorkspaceBrowser({
       const sameDay = when.getFullYear() === today.getFullYear()
         && when.getMonth() === today.getMonth() && when.getDate() === today.getDate()
       return sameDay ? `（${pad(when.getHours())}:${pad(when.getMinutes())} 解锁）` : `（${when.getMonth() + 1}/${when.getDate()} ${pad(when.getHours())}:${pad(when.getMinutes())} 解锁）`
+    }
+    const released = tagSnapshot.released ?? {}
+    /** 刚解锁、还没回话的小图标：一个回转箭头，琥珀色，12px。 */
+    const releasedBadge = (): HTMLElement => {
+      const badge = document.createElement('span')
+      badge.setAttribute('data-yxsl-released', '1')
+      badge.title = '刚解除压制，还没有你的反馈'
+      badge.style.cssText = 'display:inline-flex;align-items:center;margin-left:4px;color:#FBBF24;vertical-align:middle'
+      badge.innerHTML = '<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.2 8a5 5 0 1 0 1.7-3.8"/><path d="M3 3.4v3.3h3.3"/></svg>'
+      return badge
     }
     const paint = (): void => {
       const now = Date.now()
@@ -1136,12 +1160,21 @@ export function WorkspaceBrowser({
           cell.textContent = cell.dataset.yxslOriginal
           delete cell.dataset.yxslOriginal
         }
+        // 「刚解锁、还没回话」的标记：解锁时刻晚于会话最后一次活动。
+        const since = released[sessionId]
+        const updatedAt = Number(list.byId[sessionId]?.updatedAt ?? 0)
+        const showBadge = typeof since === 'number'
+          && !(typeof until === 'number' && until > now)
+          && (updatedAt === 0 || updatedAt <= since)
+        const existing = cell.parentElement?.querySelector?.('[data-yxsl-released]') ?? null
+        if (showBadge && !existing) cell.after(releasedBadge())
+        else if (!showBadge && existing) existing.remove()
       }
     }
     paint()
     const timer = window.setInterval(paint, 1500)
     return () => { window.clearInterval(timer) }
-  }, [snoozes])
+  }, [snoozes, releasedSnapshot, list.byId])
   // 标签筛选：空会话（正在新建的那条）永远保留，否则新建后立刻被筛没。
   const tagVisible = useMemo(() => {
     if (tagSelection === 'all') return null

@@ -101,7 +101,11 @@ export function handler(ctx, store) {
       else if (req.method === 'POST') payload = store.mutate(command);
       else throw invalid('不支持此请求方法', 405);
       if (extra) payload = { ...store.snapshot(), ...extra };
-      if (payload && !payload.error) payload.sessions = catalog(process.env.DSH_HOME || join(homedir(), '.dsh'), Object.keys(payload.assignments || {}));
+      if (payload && !payload.error) {
+        payload.sessions = catalog(process.env.DSH_HOME || join(homedir(), '.dsh'), Object.keys(payload.assignments || {}));
+        // 目标状态：正在跑目标的会话要沉到分组末尾（paused / blocked 弹回来）。
+        payload.goals = payload.sessions.goals || {};
+      }
     } catch (error) {
       status = error.status ?? 500;
       payload = { error: status === 500 ? '操作失败，原数据未被覆盖。请检查磁盘与 Host 日志。' : error.message };

@@ -22,6 +22,10 @@ export interface TagSnapshot {
    * 被压制的会话排在普通会话之后、「等待中」之前，并按解锁时间升序。
    */
   snoozes?: Record<string, number>
+  /** 会话 → 目标状态（active / paused / blocked / complete…）。active 沉到分组末尾。 */
+  goals?: Record<string, string>
+  /** 会话 → 解除压制的时刻（毫秒）。到用户真正回话之前，行上挂个小图标。 */
+  released?: Record<string, number>
 }
 
 export type TagSelection = 'all' | 'untagged' | string
@@ -29,7 +33,7 @@ export type TagSelection = 'all' | 'untagged' | string
 export const TAGS_ENDPOINT = '/youxia-session-labels/api'
 const ENDPOINT = TAGS_ENDPOINT
 const SELECTION_KEY = 'youxia-session-labels:selected'
-const EMPTY: TagSnapshot = { tags: [], assignments: {}, sessions: { empty: [] }, snoozes: {} }
+const EMPTY: TagSnapshot = { tags: [], assignments: {}, sessions: { empty: [] }, snoozes: {}, goals: {}, released: {} }
 
 /** 最近一次成功读取的快照：换组件实例时先画上一次的，避免闪烁。 */
 let cached: TagSnapshot = EMPTY
@@ -96,6 +100,8 @@ export function useTags(): TagSnapshot {
           assignments: value.assignments ?? {},
           sessions: { empty: value.sessions?.empty ?? [] },
           snoozes: value.snoozes ?? {},
+          goals: value.goals ?? {},
+          released: value.released ?? {},
         }
         setSnapshot(cached)
       } catch {
