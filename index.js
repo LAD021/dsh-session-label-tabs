@@ -130,11 +130,7 @@ export function handler(ctx, store) {
       else if (req.method === 'POST') payload = store.mutate(command);
       else throw invalid('不支持此请求方法', 405);
       if (extra) payload = { ...store.sweep(), ...extra };
-      if (payload && !payload.error) {
-        payload.sessions = catalog(process.env.DSH_HOME || join(homedir(), '.dsh'));
-        // 目标状态：目标在转圈的会话算「正在跑」，排序时沉到后面。
-        payload.goals = payload.sessions.goals || {};
-      }
+      if (payload && !payload.error) payload.sessions = catalog(process.env.DSH_HOME || join(homedir(), '.dsh'));
     } catch (error) {
       status = error.status ?? 500;
       payload = { error: status === 500 ? '操作失败，原数据未被覆盖。请检查磁盘与 Host 日志。' : error.message };

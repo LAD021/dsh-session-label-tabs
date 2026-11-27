@@ -46,10 +46,11 @@ window.__ModuleLoader__.load({
     // 「如果目标停下来，他的排序还是按照他侧边写的上次 touch 时间」）：
     //   置顶块（同一套规则，见 rankPinned；由宿主重新置顶来落实）
     //   → 没在跑的（目标停了、受阻了、在等你回答，都不另算，一律按越久没动越靠上）
-    //   → 正在跑（目标在转圈，或回合进行中——不用盯着，沉到末尾）
+    //   → 正在跑（回合正在进行，或刚停不到一分钟——不用盯着，沉到末尾）
     //   → 被压制（先解锁的在前）
     //   → 等待中
     // 每一段内部都按「越久没动越靠上」排。到点的压制不算压制，会话立刻回到它该在的段。
+    // 「正在跑」只看回合是否在飞，不看目标状态：目标 active 只说明目标启用着，停下、重启后都还是 active。
 
     /** 还没到期的压制：会话 id → 解锁毫秒时间戳。 */
     function activeSnoozes(snoozes, now = Date.now()) {
@@ -81,17 +82,27 @@ window.__ModuleLoader__.load({
       return `（${day}${time} 解锁）`;
     }
 
-    /** 正在跑：目标在转圈，或回合进行中。 */
-    function isRunning(id, goals, live) {
-      return goals[id] === 'active' || live?.[id]?.running === true;
+    /** 回合结束后多久之内还算在跑：目标一轮接一轮时两轮之间只有一瞬空闲，不留余量列表每轮会跳两下。 */
+    const RUNNING_GRACE_MS = 60000;
+
+    /**
+     * 正在跑的会话集合：回合在飞的，加上 RUNNING_GRACE_MS 内跑过的。
+     * @param live   { 会话 id: { running } }，侧栏的实时会话状态，可不给
+     * @param ranAt  每个会话最后一次在飞的毫秒时间戳，可不给
+     */
+    function runningIds(live, ranAt, now = Date.now()) {
+      const out = new Set();
+      for (const [id, state] of Object.entries(live || {})) if (state?.running === true) out.add(id);
+      for (const [id, at] of ranAt || []) if (now - at < RUNNING_GRACE_MS) out.add(id);
+      return out;
     }
 
     /**
      * 一批会话的顺序，置顶块和其余会话共用这一份：
-     *   没在跑的（越久没动越靠上）→ 正在跑 → 被压制（先解锁的在前）→ 等待中（越久没动越靠上）
+     *   没在跑的（越久没动越靠上）→ 正在跑（越久没动越靠上）→ 被压制（先解锁的在前）→ 等待中（越久没动越靠上）
      * 空白会话不参与。
      */
-    function orderOf(items, { waiting, snoozes, goals, live, now }) {
+    function orderOf(items, { waiting, snoozes, running, now }) {
       const held = activeSnoozes(snoozes, now);
       const stale = (left, right) => left.at - right.at || (left.id < right.id ? -1 : 1);
       const out = { idle: [], running: [], held: [], waiting: [] };
@@ -101,7 +112,7 @@ window.__ModuleLoader__.load({
         const entry = { id, at: Number(item.updatedAt) || 0 };
         if (waiting.has(id)) out.waiting.push(entry);
         else if (held.has(id)) out.held.push({ ...entry, until: held.get(id) });
-        else if (isRunning(id, goals, live)) out.running.push(entry);
+        else if (running.has(id)) out.running.push(entry);
         else out.idle.push(entry);
       }
       const ids = list => list.sort(stale).map(item => item.id);
@@ -119,9 +130,9 @@ window.__ModuleLoader__.load({
      * @param pinned  宿主当前的置顶顺序（前 → 后）
      * @returns 想要的置顶顺序（前 → 后），与 pinned 是同一组 id
      */
-    function rankPinned({ items, pinned = [], waiting = new Set(), snoozes = {}, goals = {}, live, now = Date.now() }) {
+    function rankPinned({ items, pinned = [], waiting = new Set(), snoozes = {}, running = new Set(), now = Date.now() }) {
       const set = new Set(pinned);
-      const ordered = orderOf(items.filter(item => set.has(item.sessionId)), { waiting, snoozes, goals, live, now });
+      const ordered = orderOf(items.filter(item => set.has(item.sessionId)), { waiting, snoozes, running, now });
       const placed = new Set(ordered);
       return [...ordered, ...pinned.filter(id => !placed.has(id))];
     }
@@ -132,15 +143,14 @@ window.__ModuleLoader__.load({
      * @param pinned     置顶的会话 id（置顶块见 rankPinned，这里跳过）
      * @param waiting    带「等待中」标签的会话 id 集合
      * @param snoozes    { 会话 id: 解锁毫秒时间戳 }，原样传入，到期的这里会滤掉
-     * @param goals      { 会话 id: 目标状态 }，来自宿主快照
-     * @param live       { 会话 id: { pendingInteraction, running } }，侧栏的实时会话状态，可不给
+     * @param running    正在跑的会话 id 集合，见 runningIds
      * @param byWorkspace { 会话 id: 工作区 id }；给了就按工作区分组排，不给就排成一条
      * @returns 单列表时是会话 id 数组；按工作区分组时是 { 工作区 id: 会话 id 数组 }
      */
-    function rankSessions({ items, pinned = [], waiting = new Set(), snoozes = {}, goals = {}, live, now = Date.now(), byWorkspace }) {
+    function rankSessions({ items, pinned = [], waiting = new Set(), snoozes = {}, running = new Set(), now = Date.now(), byWorkspace }) {
       const pinnedIds = new Set(pinned);
       const rest = items.filter(item => !pinnedIds.has(item.sessionId));
-      const rule = { waiting, snoozes, goals, live, now };
+      const rule = { waiting, snoozes, running, now };
       if (!byWorkspace) return orderOf(rest, rule);
       const groups = new Map();
       for (const item of rest) {
@@ -225,7 +235,7 @@ window.__ModuleLoader__.load({
 `;
     return {
       // Exposed pure helpers permit regression tests without a browser or private APIs.
-      matches, filterSnapshot, protectOrder, filterSearch, sessionRows, followTarget, freshSessions, rankSessions, rankPinned, activeSnoozes, nextUnlock, unlockParts, unlockLabel,
+      matches, filterSnapshot, protectOrder, filterSearch, sessionRows, followTarget, freshSessions, rankSessions, rankPinned, runningIds, RUNNING_GRACE_MS, activeSnoozes, nextUnlock, unlockParts, unlockLabel,
       inject: ['slots', 'contextMenus', 'uiWorkspace'],
       apply(ctx) {
         let alive = true, reading, requestSerial = 0, timer;
@@ -787,11 +797,26 @@ window.__ModuleLoader__.load({
                     }
                     return set;
                   }, [state.tags, state.assignments]);
-                  const goals = state.goals || {};
+                  // 「正在跑」只看回合是否在飞，另留一分钟余量（见 runningIds）：记下每个会话最后一次在飞的时刻，过期的顺手删掉。
+                  const ranAt = React.useRef(new Map());
+                  const live = rawSnapshot?.byId || {};
+                  const ran = Date.now();
+                  for (const [id, session] of Object.entries(live)) if (session?.running === true) ranAt.current.set(id, ran);
+                  for (const [id, at] of ranAt.current) if (ran - at >= RUNNING_GRACE_MS) ranAt.current.delete(id);
+                  const running = runningIds(live, ranAt.current, ran);
+                  const runningKey = [...running].sort().join('|');
+                  // 余量一到就重排，不等下一次快照
+                  const [, bumpRan] = React.useState(0);
+                  React.useEffect(() => {
+                    const pending = [...ranAt.current].filter(([id]) => !live[id]?.running).map(([, at]) => at + RUNNING_GRACE_MS);
+                    if (!pending.length) return;
+                    const timer = setTimeout(() => bumpRan(value => value + 1), Math.max(0, Math.min(...pending) - Date.now() + 50));
+                    return () => clearTimeout(timer);
+                  }, [rawSnapshot, runningKey]);
                   // 置顶块也按同一套规则排（rankPinned）。置顶顺序由宿主按「最近置顶在前」存着，账本管不到，
                   // 只能请宿主按想要的顺序重新置顶（arrangePins）。现状已是想要的顺序就不请求；同一种现状只请求一次。
                   const settledFor = React.useRef('');
-                  const desiredPins = rankPinned({ items: catalog.items, pinned: catalog.pinned || [], waiting, snoozes: state.snoozes, goals, live: rawSnapshot?.byId });
+                  const desiredPins = rankPinned({ items: catalog.items, pinned: catalog.pinned || [], waiting, snoozes: state.snoozes, running, now: ran });
                   const pinKey = JSON.stringify(catalog.pinned || []);
                   if (tidyOn && JSON.stringify(desiredPins) !== pinKey && settledFor.current !== pinKey) {
                     settledFor.current = pinKey;
@@ -823,7 +848,7 @@ window.__ModuleLoader__.load({
                     }
                     // 规则在 lib/rank.js（内联在文件顶部），每次用当前时间现算。
                     // 单一列表（flat）用专用键写一条总顺序；按工作区分组时每工作区各写一条。
-                    const ranked = rankSessions({ items: catalog.items, pinned, waiting, snoozes: state.snoozes, goals, live: rawSnapshot?.byId, byWorkspace: cur.groupBy === 'flat' ? undefined : workspaceOf });
+                    const ranked = rankSessions({ items: catalog.items, pinned, waiting, snoozes: state.snoozes, running, now: ran, byWorkspace: cur.groupBy === 'flat' ? undefined : workspaceOf });
                     const patch = cur.groupBy === 'flat' ? { [FLAT_ORDER_KEY]: ranked } : ranked;
                     const keys = Object.keys(patch);
                     if (!keys.length || keys.every(key => !(patch[key] ?? []).length)) return;
@@ -832,7 +857,7 @@ window.__ModuleLoader__.load({
                     const same = cur.orderBy === TIDY_ORDER && keys.every(key => JSON.stringify(cur.sessionOrderByAccount[key] ?? []) === JSON.stringify(account[key]));
                     if (same) return;
                     view.store.set({ ...cur, orderBy: TIDY_ORDER, sessionOrderByAccount: account });
-                  }, [view, tidyOn, catalog.items, catalog.pinned, catalog.workspaceOf, state.tags, state.assignments, state.snoozes, goals, rawSnapshot, f]);
+                  }, [view, tidyOn, catalog.items, catalog.pinned, catalog.workspaceOf, state.tags, state.assignments, state.snoozes, runningKey, rawSnapshot, f]);
                   // 适时演算：最近一个解锁时刻一到就立刻重拉快照重排，不等下一轮 5 秒轮询。
                   React.useEffect(() => {
                     const at = nextUnlock(state.snoozes);

@@ -6,13 +6,14 @@
 //   DSH_PROFILE_DIR   桌面 profile 目录，默认 ~/.dsh/profiles/desktop
 //   DSH_CLI           dsh 命令行入口，默认 %APPDATA%/npm/node_modules/@deepseek-ai/dsh/lib/bin.js
 //   PLAYWRIGHT_CORE   playwright-core 包目录，默认 ~/.dsh/mcp/node_modules/playwright-core；浏览器用系统 Edge
+//   DSH_PLUGIN_DIR    给了就验这个目录里的插件（比如还没覆盖到线上的一份副本），不给就验线上装的那份
 // 注意:
 //   - 会真实改动标签库：两个普通会话被短暂压制（线上窗口里能看到），结束后清除它们的「刚解除」标记。
 //   - 第二个宿主不要执行会写 workspace.json 的操作：arrangePins（重排置顶）的请求在浏览器层拦截应答，不让影子宿主真写。
 //   - 影子 profile 名 e2e-shadow，脚本结束时删除。
 import { spawn, spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
-import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, rmdirSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, rmdirSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -20,8 +21,11 @@ import { join } from 'node:path';
 const profileDir = process.env.DSH_PROFILE_DIR || join(homedir(), '.dsh', 'profiles', 'desktop');
 const cli = process.env.DSH_CLI || join(process.env.APPDATA, 'npm', 'node_modules', '@deepseek-ai', 'dsh', 'lib', 'bin.js');
 const pwDir = process.env.PLAYWRIGHT_CORE || join(homedir(), '.dsh', 'mcp', 'node_modules', 'playwright-core');
+const pluginDir = process.env.DSH_PLUGIN_DIR || '';
+const PLUGIN = 'dsh-session-label-tabs';
 const SHADOW = 'e2e-shadow';
 const shadowDir = join(homedir(), '.dsh', 'profiles', SHADOW);
+const modulesDir = join(shadowDir, 'node_modules');
 const dshHome = join(homedir(), '.dsh');
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const results = [];
@@ -29,8 +33,13 @@ const check = (requirement, pass, detail = '') => { results.push({ requirement, 
 
 // ---------- 影子 profile 与宿主 ----------
 function removeShadow() {
-  const link = join(shadowDir, 'node_modules');
-  if (existsSync(link)) rmdirSync(link);            // 只摘掉 junction，不动目标
+  if (existsSync(modulesDir)) {
+    if (lstatSync(modulesDir).isSymbolicLink()) rmdirSync(modulesDir);            // 只摘掉 junction，不动目标
+    else for (const name of readdirSync(modulesDir)) {                            // 真目录：条目是指回桌面 profile 的 junction，逐个摘掉
+      const entry = join(modulesDir, name);
+      if (lstatSync(entry).isSymbolicLink()) rmdirSync(entry); else rmSync(entry, { recursive: true, force: true });
+    }
+  }
   if (existsSync(shadowDir)) rmSync(shadowDir, { recursive: true, force: true });
   // 影子宿主是被强杀的，来不及删自己落盘的网页地址文件
   rmSync(join(dshHome, 'session-labels', `web-${SHADOW}.json`), { force: true });
@@ -42,8 +51,24 @@ function prepareShadow() {
     const from = join(profileDir, file);
     if (existsSync(from)) copyFileSync(from, join(shadowDir, file));
   }
-  const made = spawnSync('cmd', ['/c', 'mklink', '/J', join(shadowDir, 'node_modules'), join(profileDir, 'node_modules')], { encoding: 'utf8' });
-  if (made.status !== 0) throw new Error('建 node_modules junction 失败: ' + made.stderr);
+  if (!pluginDir) {
+    const made = spawnSync('cmd', ['/c', 'mklink', '/J', modulesDir, join(profileDir, 'node_modules')], { encoding: 'utf8' });
+    if (made.status !== 0) throw new Error('建 node_modules junction 失败: ' + made.stderr);
+    return;
+  }
+  // 验指定目录里的插件：node_modules 做成真目录，条目逐个指回桌面 profile，只有这个插件指向给定目录
+  const source = join(profileDir, 'node_modules');
+  mkdirSync(modulesDir);
+  for (const name of readdirSync(source)) {
+    if (name === PLUGIN) continue;
+    const from = join(source, name);
+    if (statSync(from).isDirectory()) symlinkSync(from, join(modulesDir, name), 'junction');
+    else copyFileSync(from, join(modulesDir, name));
+  }
+  symlinkSync(pluginDir, join(modulesDir, PLUGIN), 'junction');
+  // 自检：这个条目解析后必须就是给定目录，否则验的还是线上那份
+  const loaded = realpathSync(join(modulesDir, PLUGIN)), wanted = realpathSync(pluginDir);
+  if (loaded !== wanted) throw new Error(`影子 profile 里的 ${PLUGIN} 解析到 ${loaded}，不是 ${wanted}`);
 }
 async function startHost() {
   const outPath = join(tmpdir(), `dsh-e2e-${process.pid}.log`);
@@ -122,14 +147,13 @@ async function scenario(browser, url) {
   const oracle = (state, dom) => {
     const now = Date.now(), rendered = new Set(dom);
     const items = state.sessions.items.filter(item => !item.blank && rendered.has(item.sessionId));
-    const pinned = new Set(state.sessions.pinned), goals = state.goals || {};
+    const pinned = new Set(state.sessions.pinned);
     const waitTag = state.tags.find(tag => tag.name.trim() === '等待中');
     const isWaiting = id => !!waitTag && (state.assignments[id] || []).includes(waitTag.id);
     const byStale = (a, b) => (a.updatedAt - b.updatedAt) || (a.sessionId < b.sessionId ? -1 : 1);
-    const seg = item => goals[item.sessionId] === 'active' ? 2 : 1;
     const snoozes = state.snoozes || {};
     const free = items.filter(item => !pinned.has(item.sessionId) && !isWaiting(item.sessionId));
-    const ordinary = free.filter(item => !(snoozes[item.sessionId] > now)).sort((a, b) => seg(a) - seg(b) || byStale(a, b)).map(item => item.sessionId);
+    const ordinary = free.filter(item => !(snoozes[item.sessionId] > now)).sort(byStale).map(item => item.sessionId);
     const snoozed = free.filter(item => snoozes[item.sessionId] > now).sort((a, b) => (snoozes[a.sessionId] - snoozes[b.sessionId]) || byStale(a, b)).map(item => item.sessionId);
     const waiting = items.filter(item => !pinned.has(item.sessionId) && isWaiting(item.sessionId)).sort(byStale).map(item => item.sessionId);
     return { ordinary, snoozed, waiting, expected: [...ordinary, ...snoozed, ...waiting], pinned };
@@ -155,8 +179,8 @@ async function scenario(browser, url) {
     `请求 ${arrange.length} 次（快照里的置顶顺序被倒过来）`);
   forceSettle = false;
 
-  // 两个测试对象：普通段里最旧的，和中间的一个（目标在跑的会排在段尾，不选）
-  const plain = s.o.ordinary.filter(id => s.state.goals[id] !== 'active');
+  // 两个测试对象：普通段里最旧的，和中间的一个
+  const plain = s.o.ordinary;
   if (plain.length < 3) { check('有可用的普通会话做测试对象', false, `只有 ${plain.length} 个`); await context.close(); return; }
   const [A, B] = [plain[0], plain[Math.floor(plain.length / 2)]];
   // 测试对象身上可能已有「刚解除」标记（比如用户自己的压制刚到期）：先记下原值，收尾时原样还原

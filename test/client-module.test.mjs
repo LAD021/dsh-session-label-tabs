@@ -95,4 +95,5 @@ test('客户端导出的排序模块能跑（内联自 lib/rank.js，行为测�
     snoozes: { held: Date.now() + 60000 }, now: Date.now() })], ['old', 'new', 'held']);
   assert.equal(typeof module.unlockLabel, 'function');
   assert.equal(typeof module.rankPinned, 'function');
+  assert.equal(typeof module.runningIds, 'function');
 });
