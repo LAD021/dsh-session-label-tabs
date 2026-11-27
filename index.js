@@ -109,7 +109,7 @@ export function handler(ctx, store) {
       else throw invalid('不支持此请求方法', 405);
       if (extra) payload = { ...store.sweep(), ...extra };
       if (payload && !payload.error) {
-        payload.sessions = catalog(process.env.DSH_HOME || join(homedir(), '.dsh'), Object.keys(payload.assignments || {}));
+        payload.sessions = catalog(process.env.DSH_HOME || join(homedir(), '.dsh'));
         // 目标状态：正在跑目标的会话要沉到分组末尾（paused / blocked 弹回来）。
         payload.goals = payload.sessions.goals || {};
         // 置顶块里带「等待中」的要沉到置顶块末尾；宿主排置顶不看手动账本，客户端据此请求 settlePins。
