@@ -31,6 +31,12 @@ window.__ModuleLoader__.load({
     const filterActive = f => f.untagged || f.ids.length > 0;
     // 新会话自动跟随当前标签：只有单标签筛选才有唯一目标；多选 / 未打标 / 全部不跟。
     const followTarget = filter => (!filter.untagged && filter.ids.length === 1) ? filter.ids[0] : null;
+    // 比对「上一轮见过的 id」，返回这一轮新出现的会话 id。
+    function freshSessions(seen, ids) {
+      // 不写 instanceof Set：客户端和测试跑在不同 realm，跨域 Set 认不出来。
+      if (!Array.isArray(ids) || typeof seen?.has !== 'function') return [];
+      return ids.filter(id => !seen.has(id));
+    }
     /**
      * 智能排序的顺序：置顶由宿主自己排在前面，这里只排后面两段——
      * 普通会话（按时间正序，久未动的在前）在上，带「等待中」标签的会话（同样正序）沉底。
@@ -57,12 +63,25 @@ window.__ModuleLoader__.load({
       }
       return orders;
     }
-    // 比对「上一轮见过的 id」，返回这一轮新出现的会话 id。
-    function freshSessions(seen, ids) {
-      // 不写 instanceof Set：客户端和测试跑在不同 realm，跨域 Set 认不出来。
-      if (!Array.isArray(ids) || typeof seen?.has !== 'function') return [];
-      return ids.filter(id => !seen.has(id));
+    /** flat（单一列表）分组的同款规则：置顶交给宿主，其余普通旧→新在前、「等待中」沉底。 */
+    function tidyOrdersFlat(snapshot, { pinned = new Set(), waiting = new Set() } = {}) {
+      if (!snapshot || !Array.isArray(snapshot.ids) || !snapshot.byId) return [];
+      const ordinary = [];
+      const wait = [];
+      for (const id of snapshot.ids) {
+        const summary = snapshot.byId[id];
+        if (!summary || summary.blank) continue;
+        if (pinned.has(id)) continue;
+        (waiting.has(id) ? wait : ordinary).push({ id, at: Number(summary.updatedAt) || 0 });
+      }
+      const byStaleness = (left, right) => left.at - right.at || (left.id < right.id ? -1 : 1);
+      return [...ordinary.sort(byStaleness), ...wait.sort(byStaleness)].map(entry => entry.id);
     }
+    // 智能排序写进官方视图存储的自定义排序值：非「最近更新」即走手动账本，
+    // 且宿主的顺序同步只在「手动排序」下运行，不会把它冲掉。
+    const TIDY_ORDER = 'yxsl-smart-sort';
+    // 官方 stores.ts：单一列表（flat）分组下，手动顺序账本用这个专用键。
+    const FLAT_ORDER_KEY = '__flat_session_order__';
     function protectOrder(actions, f) {
       return !filterActive(f) ? actions : { ...actions, syncSessionOrders() {}, setSessionOrder() {} };
     }
@@ -131,18 +150,20 @@ window.__ModuleLoader__.load({
 `;
     return {
       // Exposed pure helpers permit regression tests without a browser or private APIs.
-      matches, filterSnapshot, protectOrder, filterSearch, sessionRows, followTarget, freshSessions, tidyOrders,
+      matches, filterSnapshot, protectOrder, filterSearch, sessionRows, followTarget, freshSessions, tidyOrders, tidyOrdersFlat,
       inject: ['slots', 'contextMenus', 'uiWorkspace'],
       apply(ctx) {
         let alive = true, reading, requestSerial = 0, timer;
         const data = source(EMPTY), sessions = source({ ready: false, items: [], archived: [] });
+        // 官方侧栏条目上的视图存储（排序方式 / 手动顺序账本），由适配循环捕获。
+        const viewStore = source(null);
         const ui = source({ loading: true, error: '', pending: false, modal: null, menuHost: null, adapter: false, expanded: [] });
         const filter = source({ ids: [], mode: 'any', untagged: false });
         // 悬停时临时套用的筛选：只影响渲染，不写 sessionStorage、不算用户的选择。
         const hover = source(null);
         // 新会话自动沿用到当前标签：默认开，用户可在设置里关。
         const follow = source(true);
-        // 智能排序：置顶在前、普通居中、带「等待中」标签的沉底，各段按最近活动时间正序。默认关。
+        // 智能排序：置顶在前、普通按时间正序（久未动在前）、「等待中」沉底。默认关。
         const tidy = source(false);
         const updateUI = patch => {
           const previous = ui.getSnapshot();
@@ -175,8 +196,6 @@ window.__ModuleLoader__.load({
         }
         function setFilter(next) {
           filter.set(next);
-          // 选了任何标签/未打标就等于离开智能排序：它只服务「全部」。
-          if (next.ids.length || next.untagged) setTidy(false);
           try { window.localStorage.setItem(NS + ':filter', JSON.stringify(next)); } catch { /* private browsing */ }
         }
         function readTidy() {
@@ -190,12 +209,10 @@ window.__ModuleLoader__.load({
         /**
          * 宿主的「排序方式」菜单是写死的两项（手动 / 最近更新），没有插槽。
          * 这里用 MutationObserver 在菜单弹出时把「智能排序」插到「最近更新」后面；
-         * 选它 = 打开智能排序，选原生两项 = 关掉。
+         * 选它 = 打开智能排序，选原生两项或拖拽 = 关掉（排序值变化自然退出）。
          */
         function mountSmartSortMenuItem(t) {
           if (typeof document === 'undefined' || !document.body || typeof MutationObserver !== 'function') return () => {};
-          const marked = new WeakSet();
-          const isMenuItem = el => el && el.getAttribute && (el.getAttribute('role') === 'menuitem' || el.getAttribute('data-menu-item') !== null);
           const find = text => [...document.querySelectorAll('[role="menuitem"], [data-menu-item]')]
             .find(el => (el.textContent || '').trim() === text);
           const decorate = () => {
@@ -226,16 +243,7 @@ window.__ModuleLoader__.load({
           };
           const observer = new MutationObserver(() => { try { decorate(); } catch { /* 菜单结构变了就当没有 */ } });
           observer.observe(document.body, { childList: true, subtree: true });
-          // 用户选原生的「最近更新 / 手动」= 退出智能排序
-          const onPick = event => {
-            const item = event.target?.closest?.('[role="menuitem"], [data-menu-item]');
-            if (!item) return;
-            const text = (item.textContent || '').trim();
-            // 宿主的中文文案是「手动排序」「最近更新」；英文版按前缀匹配同样能命中。
-            if (text.startsWith(t.updated) || text.startsWith(t.manual) || /^(Manual|Updated)/i.test(text)) setTidy(false);
-          };
-          document.addEventListener('click', onPick, true);
-          return () => { observer.disconnect(); document.removeEventListener('click', onPick, true); };
+          return () => { observer.disconnect(); };
         }
         follow.set(readFollow());
         tidy.set(readTidy());
@@ -341,7 +349,7 @@ window.__ModuleLoader__.load({
               h('p', { className: 'yxsl-muted' }, '用标签整理会话。右键会话 → 标签即可打标；同一会话可拥有多个标签。'),
               h('p', { className: 'yxsl-muted' }, '删除标签只移除标签及其关联，不删除会话。数据保存在本机 Host，卸载后保留；不会发送到第三方。'),
               h('p', { className: 'yxsl-muted' }, '统计口径：只算「绑定到已注册工作区 + 未归档 + 非子智能体 + 有标题」的会话；空会话与已归档会话不计入角标，也不出现在按标签的视图里。'),
-              h('p', { className: 'yxsl-muted' }, '智能排序（视图选项 → 排序方式 → 智能排序）：给「久未回复」用的——置顶在最前，普通会话按最近活动时间正序（越久没动越靠上）居中，带「等待中」标签的会话沉底。激活期间禁用拖拽；改回「最近更新」或「手动排序」即退出。')),
+              h('p', { className: 'yxsl-muted' }, '智能排序（视图选项 → 排序方式 → 智能排序）：置顶在最前，普通会话按最近活动时间正序（越久没动越靠上），带「等待中」标签的会话沉底。拖拽或改回「手动排序 / 最近更新」即退出。')),
             status.error && h('div', { className: 'yxsl-error', role: 'alert' }, status.error, ' ', h('button', { className: 'yxsl-btn', onClick: refresh }, '重试')),
             h('div', { className: 'yxsl-field' },
               h('label', { className: 'yxsl-fieldhead' }, h('span', { className: 'yxsl-label' }, '会话显示方式'),
@@ -512,6 +520,8 @@ window.__ModuleLoader__.load({
             try {
               let changed = false;
               for (const entry of ctx.slots.entries('sidebar.workspaces')) {
+                // 不依赖 registrant：官方注册没传它，slots 投影里就不带。带可用 store 的第一条即官方。
+                if (entry.store && typeof entry.store.create === 'function') viewStore.set(entry.store);
                 if (saved.has(entry) || typeof entry.component !== 'function' || !entry.children?.['sidebar.session.row.trailing']) continue;
                 const Original = entry.component;
                 // 左侧页签条：标签再多也只是一列，竖着滚，不占横向空间。
@@ -608,12 +618,25 @@ window.__ModuleLoader__.load({
                         .then(ok => { if (ok) ctx.contextMenus.notify('新会话已自动打上「' + tag.name + '」'); });
                     }
                   }, [rawSnapshot, following, f, state.tags]);
-                  // 智能排序：把 置顶→普通(旧→新)→等待中(旧→新) 的顺序写进宿主的
-                  // 手动排序。宿主在「最近更新」模式下只按 updatedAt 排，插件没有别的口子改顺序，
-                  // 所以这里用 setSessionOrder；退出视图时用 setOrderBy('updated') 还原。
-                  const tidyOn = useSource(tidy) && !f.untagged && f.ids.length === 0;
+                  // 智能排序（规则版）：订阅官方视图存储，把排序值写成自定义项、顺序写进手动账本。
+                  // 官方渲染在非「最近更新」时一律读账本；宿主的顺序同步只在「手动排序」下运行，
+                  // 所以不需要包组件、掐同步或禁拖拽（拖拽 / 选原生两项会自然退出）。
+                  const viewHandle = useSource(viewStore);
+                  const viewRef = React.useRef(null);
+                  const [, bumpView] = React.useState(0);
+                  React.useEffect(() => {
+                    if (!viewHandle) return;
+                    let bound;
+                    try { bound = viewHandle.create(); } catch { return; }
+                    viewRef.current = bound;
+                    const off = bound.subscribe(() => bumpView());
+                    bumpView();
+                    return () => { if (typeof off === 'function') off(); viewRef.current = null; };
+                  }, [viewHandle]);
+                  const view = viewRef.current;
+                  const tidyOn = useSource(tidy) && !f.untagged && f.ids.length === 0 && !!view;
                   const pinned = React.useMemo(() => new Set(catalog.pinned || []), [catalog.pinned]);
-                  const workspaceOf = catalog.workspaceOf;
+                  const workspaceOf = catalog.workspaceOf || {};
                   const waiting = React.useMemo(() => {
                     const tag = state.tags.find(item => item.name.trim() === '等待中');
                     const set = new Set();
@@ -623,38 +646,44 @@ window.__ModuleLoader__.load({
                     }
                     return set;
                   }, [state.tags, state.assignments]);
-                  const writtenOrder = React.useRef('');
-                  const savedManual = React.useRef(null);
-                  const readViewStore = () => {
-                    try { return JSON.parse(window.localStorage.getItem('dsh.workspace.view.v5') || '{}'); }
-                    catch { return {}; }
-                  };
+                  const prevSort = React.useRef(null);
+                  const prevAccount = React.useRef(null);
+                  const lastOrderBy = React.useRef(null);
                   React.useEffect(() => {
-                    const bridge = props.actions;
+                    if (!view) { lastOrderBy.current = null; return; }
+                    let cur; try { cur = view.getSnapshot(); } catch { return; }
+                    if (!cur || typeof cur.orderBy === 'undefined') return;
                     if (!tidyOn) {
-                      if (!writtenOrder.current) return;
-                      writtenOrder.current = '';
-                      if (typeof bridge?.setOrderBy !== 'function') return;
-                      // 退出时还原本来的排序方式：用户原本有手动顺序就复原，否则回「最近更新」。
-                      const before = savedManual.current;
-                      savedManual.current = null;
-                      if (before && Object.keys(before).length) bridge.setOrderBy('manual', before);
-                      else bridge.setOrderBy('updated', {});
+                      if (cur.orderBy === TIDY_ORDER) view.store.set({ ...cur, orderBy: prevSort.current || 'updated', ...(prevAccount.current ? { sessionOrderByAccount: prevAccount.current } : {}) });
+                      lastOrderBy.current = cur.orderBy;
                       return;
                     }
-                    if (savedManual.current === null) {
-                      const store = readViewStore();
-                      savedManual.current = store.orderBy === 'manual' ? (store.sessionOrderByAccount || {}) : {};
+                    if (cur.orderBy === TIDY_ORDER) {
+                      lastOrderBy.current = TIDY_ORDER;
+                    } else if (lastOrderBy.current === TIDY_ORDER) {
+                      // 用户选了原生两项或拖拽：按宿主行为自然退出
+                      setTidy(false);
+                      lastOrderBy.current = cur.orderBy;
+                      return;
+                    } else {
+                      prevSort.current = cur.orderBy === 'manual' ? 'manual' : 'updated';
+                      prevAccount.current = JSON.parse(JSON.stringify(cur.sessionOrderByAccount ?? {}));
+                      lastOrderBy.current = cur.orderBy;
                     }
-                    // 服务端还没给 pinned/workspaceOf（旧版本）就不动，免得把置顶挤到后面。
-                    if (!rawSnapshot || !Array.isArray(catalog.pinned) || !workspaceOf) return;
-                    if (typeof bridge?.setSessionOrder !== 'function') return;
-                    const orders = tidyOrders(rawSnapshot, { pinned, waiting, workspaceOf });
-                    const serialized = JSON.stringify(orders);
-                    if (serialized === writtenOrder.current) return;
-                    writtenOrder.current = serialized;
-                    for (const [workspaceId, order] of Object.entries(orders)) bridge.setSessionOrder(workspaceId, order, {});
-                  }, [tidyOn, rawSnapshot, catalog.pinned, workspaceOf, pinned, waiting, props.actions]);
+                    const snap = { ids: catalog.items.map(item => item.sessionId), byId: Object.fromEntries(catalog.items.map(item => [item.sessionId, { updatedAt: item.updatedAt || 0, blank: item.blank === true }])) };
+                    // 单一列表（flat）用专用键写一条总顺序；按工作区分组时每工作区各写一条。
+                    const flat = cur.groupBy === 'flat';
+                    const patch = flat
+                      ? { [FLAT_ORDER_KEY]: tidyOrdersFlat(snap, { pinned, waiting }) }
+                      : (() => { const per = tidyOrders(snap, { pinned, waiting, workspaceOf }); return Object.fromEntries(Object.entries(per).map(([k, v]) => [k, v.slice()])); })();
+                    const keys = Object.keys(patch);
+                    if (!keys.length || keys.every(key => !(patch[key] ?? []).length)) return;
+                    const account = { ...cur.sessionOrderByAccount };
+                    for (const key of keys) account[key] = patch[key].slice();
+                    const same = cur.orderBy === TIDY_ORDER && keys.every(key => JSON.stringify(cur.sessionOrderByAccount[key] ?? []) === JSON.stringify(account[key]));
+                    if (same) return;
+                    view.store.set({ ...cur, orderBy: TIDY_ORDER, sessionOrderByAccount: account });
+                  }, [view, tidyOn, catalog.items, catalog.pinned, catalog.workspaceOf, state.tags, state.assignments, f]);
                   // HOTFIX 2026-11-25: 旧实现把 useSessions + useMemo 塞进 useCallback，
                   // 宿主调用时等于 Hook 套 Hook；dsh 0.2.2-rc.5 上会拿到空快照，把原生列表清空。
                   // 现在改为：顶层只取一次原始快照（rawSnapshot），过滤结果用 useMemo 算好，
@@ -670,26 +699,11 @@ window.__ModuleLoader__.load({
                     selector(filteredSnapshot || rawSnapshot), [filteredSnapshot, rawSnapshot]);
                   // The native browser persists reconciled manual orders. Never save
                   // a filtered subset as the user's complete order or allow partial drag sorting.
-                  // 智能排序下还要掐掉宿主的「同步顺序」：它会按自己算的顺序再持久化一次，
-                  // 把插件写的顺序冲掉（表现为选了智能排序但顺序没变）。
-                  const actions = React.useMemo(() => {
-                    const base = protectOrder(props.actions, active);
-                    if (!tidyOn) return base;
-                    return { ...base, syncSessionOrders() {} };
-                  }, [props.actions, active, tidyOn]);
+                  const actions = React.useMemo(() => protectOrder(props.actions, active), [props.actions, active]);
                   const searchSessions = React.useCallback(async (...args) =>
                     filterSearch(await props.searchSessions(...args), state, active), [props.searchSessions, state, active]);
-                  // 智能排序里禁掉拖拽：行能不能拖由宿主问 useSessionAccess 的
-                  // workspace/insertSessionBefore，这里对它答「不行」。顺序由规则算，拖了也会被覆盖。
-                  // 注意必须照样调用原 Hook（它内部可能用到 React Hook），只在返回值上否决。
-                  const useSessionAccess = React.useCallback((sessionId, actionId) => {
-                    const allowed = typeof props.useSessionAccess === 'function'
-                      ? props.useSessionAccess(sessionId, actionId) : true;
-                    if (tidyOn && actionId === 'workspace/insertSessionBefore') return false;
-                    return allowed;
-                  }, [props.useSessionAccess, tidyOn]);
                   React.useEffect(() => { updateUI({ adapter: typeof props.useSessions === 'function' }); }, [props.useSessions]);
-                  const tree = h(Original, { ...props, actions, searchSessions, useSessionAccess,
+                  const tree = h(Original, { ...props, actions, searchSessions,
                     ...(typeof props.useSessions === 'function' ? { useSessions: useFilteredSessions } : {}) });
                   // Sidebar collapsed to rail (icon-only) or no width info: never restructure it.
                   if (props.wide === false) return tree;

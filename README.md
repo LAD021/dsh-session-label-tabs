@@ -120,9 +120,11 @@ CLI：`node scripts/labels.mjs rename <id|this> 新标题`、`... archive <id>`�
 带「等待中」标签的会话（同样越久越靠上）
 ```
 
-- 选中后插件对每个工作区写一次顺序（宿主的「手动排序」API），并把宿主的 `syncSessionOrders` 掐掉，否则它会把顺序覆盖回去。
-- **激活期间禁止拖拽**：顺序由规则算。
-- 改回「最近更新」或「手动排序」即退出；退出时会还原进入前的排序方式与手动顺序。
+实现（2026-11-26 重写）：
+
+- 从官方 `sidebar.workspaces` 条目上取视图存储句柄（`entry.store.create()`），把 `orderBy` 写成自定义值 `yxsl-smart-sort`，并按工作区把算好的顺序写进 `sessionOrderByAccount`。官方渲染在非「最近更新」时一律读账本，宿主的顺序同步只在「手动排序」下运行——因此不再包组件、不掐 `syncSessionOrders`、不禁拖拽。
+- 用户拖拽或选原生两项时 `orderBy` 变回 `manual` / `updated`，插件视为退出并停止写入；再选「智能排序」可随时回来。卸载插件时自动还原进入前的排序方式与手动顺序。
+
 ## HTTP API
 
 标签服务器在 `/youxia-session-labels/api`（仅 owner 可调，JSON）：
