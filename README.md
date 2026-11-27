@@ -125,7 +125,8 @@ CLI：`node scripts/labels.mjs rename <id|this> 新标题`、`... archive <id>`�
 - 从官方 `sidebar.workspaces` 条目上取视图存储句柄（`entry.store.create()`），把 `orderBy` 写成自定义值 `yxsl-smart-sort`，并按工作区把算好的顺序写进 `sessionOrderByAccount`。官方渲染在非「最近更新」时一律读账本，宿主的顺序同步只在「手动排序」下运行——因此不再包组件、不掐 `syncSessionOrders`、不禁拖拽。
 - 用户拖拽或选原生两项时 `orderBy` 变回 `manual` / `updated`，插件视为退出并停止写入；再选「智能排序」可随时回来。卸载插件时自动还原进入前的排序方式与手动顺序。
 - 规则只有一份实现：`lib/rank.js`（置顶 → 需我反馈 → 正在跑 → 其余 → 被压制按解锁时间 → 等待中），每次用当前时间现算；
-  被压制的会话行尾写解封时间。改规则只改这个文件，再跑 `npm run build:client` 内联进客户端。压制（AI 专用）见 [docs/snooze.md](./docs/snooze.md)。
+  压制期间行上的相对时间换成解封时间；解除后、你回话前挂「刚解除」小图标。改规则只改这个文件，再跑 `npm run build:client` 内联进客户端。
+  压制（AI 专用）见 [docs/snooze.md](./docs/snooze.md)。测试：`npm run test:all`（单测 + 隔离实例端到端）。
 
 ## HTTP API
 
