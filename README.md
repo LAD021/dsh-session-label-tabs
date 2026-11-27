@@ -80,9 +80,10 @@ $t = (Get-Content "$HOME\.dsh\session-labels\local.token" -Raw).Trim()
 Invoke-RestMethod 'http://127.0.0.1:<port>/youxia-session-labels/api' -Headers @{'X-DSH-Local-Token'=$t}
 ```
 
-仓库自带 CLI（读同一枚令牌，默认取 `DSH_WEB_URL`）：
+仓库自带 CLI（读同一枚令牌）：
 
 ```powershell
+node scripts/labels.mjs find 英语                       # 按标题找会话、拿 sessionId；--json 机器可读
 node scripts/labels.mjs list
 node scripts/labels.mjs tag this 插件维护
 node scripts/labels.mjs untag this 插件维护
@@ -90,7 +91,10 @@ node scripts/labels.mjs create 新标签 --color '#34C759' --icon '🏷'
 node scripts/labels.mjs remove 新标签
 ```
 
-### 会话级操作（改标题 / 归档）
+CLI 怎么找到正在运行的 dsh：`--url` → 环境变量 `DSH_WEB_URL`（dsh 会话里的工具自带）→ 宿主落盘的
+`%USERPROFILE%\.dsh\session-labels\web-<profile>.json`（dsh 每次启动端口都变；默认优先 `desktop`，多个 profile 同时开着用 `--profile` 指定）。
+
+### 会话级操作（改标题 / 归档 / 压制）
 
 标签库之外，同一路由也转发 Host 自己的会话服务：
 
@@ -98,8 +102,21 @@ node scripts/labels.mjs remove 新标签
 |---|---|---|
 | `title` | `{op:"title", sessionId, title}` | `ctx.sessionController.rename`（追加 `title` 事件，用户改名会钉住标题） |
 | `archive` | `{op:"archive", sessionId, archived:true\|false}` | `ctx.workspaceController.archiveSession / unarchiveSession` |
+| `snooze` | `{op:"snooze", sessionId, until}` | 标签库的 `snoozes`（AI 专用，见 [docs/snooze.md](./docs/snooze.md)） |
+| `unsnooze` | `{op:"unsnooze", sessionId}` | 同上 |
 
-CLI：`node scripts/labels.mjs rename <id|this> 新标题`、`... archive <id>`、`... unarchive <id>`。
+CLI：`node scripts/labels.mjs rename <id|this> 新标题`、`... archive <id>`、`... unarchive <id>`、`... snooze <id> +2h|17:00`、`... unsnooze <id>`。
+
+## 技能：让 AI 助手会改标签、压制、改名、归档
+
+包里带 `skills/dsh-session-labels/SKILL.md`，内容就是上面这套 CLI 的用法。装进本机技能目录：
+
+```powershell
+npm run skill:install        # 默认装到 ~/.agents/skills/dsh-session-labels/SKILL.md，可重复执行
+```
+
+装好后对 AI 说「把英语学习压到 17 点」「给 XX 会话打上论文标签」即可。
+
 ## 新会话自动跟随标签
 
 停在**某一个标签**下新建会话时，自动把该标签打到新会话上（默认开启，设置页可关）。

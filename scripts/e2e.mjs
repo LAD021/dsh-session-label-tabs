@@ -32,6 +32,8 @@ function removeShadow() {
   const link = join(shadowDir, 'node_modules');
   if (existsSync(link)) rmdirSync(link);            // 只摘掉 junction，不动目标
   if (existsSync(shadowDir)) rmSync(shadowDir, { recursive: true, force: true });
+  // 影子宿主是被强杀的，来不及删自己落盘的网页地址文件
+  rmSync(join(dshHome, 'session-labels', `web-${SHADOW}.json`), { force: true });
 }
 function prepareShadow() {
   removeShadow();

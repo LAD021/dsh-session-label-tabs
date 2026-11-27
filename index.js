@@ -1,7 +1,7 @@
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
-import { mkdirSync, readFileSync, writeFileSync, watchFile, unwatchFile } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync, writeFileSync, watchFile, unwatchFile } from 'node:fs';
 import { openStore, invalid, isUserPrompt, arrangePins } from './lib/store.js';
 import { catalog } from './lib/sessions.js';
 
@@ -20,6 +20,8 @@ export const CONFIG_NAME = 'labels.config.json';
  */
 export const LOCAL_TOKEN_NAME = 'local.token';
 export function localTokenPath(home) { return join(home, 'session-labels', LOCAL_TOKEN_NAME); }
+/** 网页地址的落盘文件名（同目录）：dsh 每次启动端口都变，插件外的脚本靠它找服务。 */
+export function endpointPath(home, profile) { return join(home, 'session-labels', `web-${profile}.json`); }
 export function ensureLocalToken(file) {
   try {
     const existing = readFileSync(file, 'utf8').trim();
@@ -29,6 +31,25 @@ export function ensureLocalToken(file) {
   mkdirSync(join(file, '..'), { recursive: true });
   writeFileSync(file, token + '\n', { mode: 0o600 });
   return token;
+}
+/**
+ * 把网页地址写进 endpointPath 指的文件：{ url, profile, pid, at }。
+ * 监听端口就绪前不写，就绪后每 500ms 看一次。写失败只告警——这是给脚本用的旁路，不能拖垮宿主。
+ * @returns 撤销函数：停轮询并删掉文件
+ */
+export function publishEndpoint(webServer, file, profile) {
+  let timer;
+  const stop = () => { clearInterval(timer); try { rmSync(file, { force: true }); } catch { /* 删不掉就留着；脚本读到连不上的地址会跳过 */ } };
+  const tick = () => {
+    if (!webServer.port) return false;
+    clearInterval(timer); timer = undefined;
+    try { writeFileSync(file, JSON.stringify({ url: webServer.getOrigin(), profile, pid: process.pid, at: Date.now() }) + '\n'); }
+    catch (error) { console.warn('[session-label-tabs] 网页地址落盘失败，脚本通道要手动指定地址：' + error.message); }
+    return true;
+  };
+  if (!tick()) timer = setInterval(tick, 500);
+  timer?.unref?.();
+  return stop;
 }
 function localAuthorized(req) {
   const socket = req.socket ?? req.connection;
@@ -207,6 +228,8 @@ export function apply(ctx) {
         try { applyConfig(store, file); } catch (error) { console.warn('[session-label-tabs] 配置应用失败：' + error.message); }
       });
       const stop = scoped.webServer.register({ kind: 'exact', path: ROUTE, handler: handler(scoped, store) });
+      const profile = scoped.get?.('profileContext')?.name || process.env.DSH_PROFILE || 'default';
+      const stopEndpoint = publishEndpoint(scoped.webServer, endpointPath(home, profile), profile);
       // 一旦用户在被压制的会话里说话，就解除它的压制。
       const offPrompt = scoped.on('session/event', (session, event) => {
         const id = session?.id ?? session?.header?.id;
@@ -214,7 +237,7 @@ export function apply(ctx) {
           store.mutate({ op: 'unsnooze', sessionId: id, responded: true });
         }
       }, { global: true });
-      return () => { if (typeof offPrompt === 'function') offPrompt(); stop(); unwatchFile(file); store.close(); };
+      return () => { if (typeof offPrompt === 'function') offPrompt(); stop(); stopEndpoint(); unwatchFile(file); store.close(); };
     });
   });
 }

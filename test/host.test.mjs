@@ -1,14 +1,17 @@
 // 宿主半边集成测试：不依赖 DSH。用假的宿主上下文把真实的 HTTP 处理器挂到本机端口上，
-// 走真实请求验：到期清扫、一对话就解除、置顶重排、没打标签的会话也进 items。
+// 走真实请求验：到期清扫、一对话就解除、置顶重排、没打标签的会话也进 items、网页地址落盘与 CLI。
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
 import { createServer } from 'node:http';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { promisify } from 'node:util';
 
 const repo = fileURLToPath(new URL('..', import.meta.url));
+const { publishEndpoint } = await import(pathToFileURL(join(repo, 'index.js')).href);
 const A = 'session-11111111-1111-4111-8111-111111111111';
 const B = 'session-22222222-2222-4222-8222-222222222222';
 const writeJson = (file, value) => writeFileSync(file, JSON.stringify(value));
@@ -42,27 +45,35 @@ async function start() {
       async pinSession({ sessionId }) { this.calls.push('pin:' + sessionId); },
     },
     workspaceRegistry: { pinnedSessionIds: [A, B] },
+    profileContext: { name: 'desktop' },
   };
   const listeners = {};
   let route, cleanup;
+  const webServer = {
+    register: ({ path, handler }) => { assert.equal(path, ROUTE); route = handler; return () => {}; },
+    port: undefined,
+    getOrigin() { return `http://127.0.0.1:${this.port}`; },
+  };
   const scoped = {
     effect: setup => { cleanup = setup(); },
     on: (name, listener) => { listeners[name] = listener; return () => {}; },
-    webServer: { register: ({ path, handler }) => { assert.equal(path, ROUTE); route = handler; return () => {}; } },
+    webServer,
     get: name => services[name],
     logger: console,
   };
   apply({ inject: (_deps, ready) => ready(scoped) });
   const server = createServer((req, res) => route(req, res));
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  webServer.port = server.address().port;
   const token = readFileSync(join(home, 'session-labels', 'local.token'), 'utf8').trim();
-  const url = `http://127.0.0.1:${server.address().port}${ROUTE}`;
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  const url = origin + ROUTE;
   const api = async command => {
     const res = await fetch(url, { method: command ? 'POST' : 'GET', headers: { 'Content-Type': 'application/json', 'X-DSH-Local-Token': token }, body: command ? JSON.stringify(command) : undefined });
     return res.json();
   };
   return {
-    api, services, url,
+    api, services, url, origin, home,
     // 宿主派发过来的会话事件：真实发言 / 系统注入
     emit: (sessionId, source) => listeners['session/event']({ id: sessionId }, { type: 'user/message', data: { source } }),
     stop: async () => { await new Promise(resolve => server.close(resolve)); cleanup(); rmSync(home, { recursive: true, force: true }); },
@@ -121,4 +132,51 @@ test('鉴权：不带本地令牌的请求被拒', async t => {
   const res = await fetch(host.url);
   assert.equal(res.status, 503, '假的宿主没有 connection 服务，落不到 owner 校验');
   assert.match((await res.json()).error, /认证/);
+});
+
+async function waitFor(file) {
+  for (let i = 0; i < 40 && !existsSync(file); i++) await sleep(100);
+  return existsSync(file);
+}
+
+test('网页地址落盘：端口就绪后才写 web-<profile>.json；撤销时删掉', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'dsh-labels-endpoint-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, 'web-x.json');
+  const webServer = { port: undefined, getOrigin() { return `http://127.0.0.1:${this.port}`; } };
+  const stop = publishEndpoint(webServer, file, 'x');
+  assert.equal(existsSync(file), false, '端口没就绪不写');
+  webServer.port = 4321;
+  assert.ok(await waitFor(file), '端口就绪后写入');
+  const data = JSON.parse(readFileSync(file, 'utf8'));
+  assert.deepEqual([data.url, data.profile, data.pid], ['http://127.0.0.1:4321', 'x', process.pid]);
+  stop();
+  assert.equal(existsSync(file), false, '撤销时删掉');
+});
+
+test('网页地址落盘：写不了只告警，不抛出', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'dsh-labels-endpoint-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const warnings = [];
+  const warn = console.warn;
+  console.warn = (...parts) => warnings.push(parts.join(' '));
+  t.after(() => { console.warn = warn; });
+  const stop = publishEndpoint({ port: 4321, getOrigin: () => 'http://127.0.0.1:4321' }, join(dir, 'no-such-dir', 'web-x.json'), 'x');
+  assert.equal(warnings.length, 1, '端口已就绪，当场写、当场告警');
+  assert.match(warnings[0], /落盘失败/);
+  stop();
+});
+
+test('CLI 经落盘文件找到宿主：find 按标题列出会话', async t => {
+  const host = await start(); t.after(() => host.stop());
+  assert.ok(await waitFor(join(host.home, 'session-labels', 'web-desktop.json')), '宿主应落盘网页地址');
+  const run = (...args) => promisify(execFile)(process.execPath, [join(repo, 'scripts', 'labels.mjs'), ...args],
+    { env: { ...process.env, DSH_HOME: host.home, DSH_WEB_URL: '', DSH_PROFILE: '' } });
+  assert.deepEqual(JSON.parse((await run('find', '甲', '--json')).stdout).map(row => [row.sessionId, row.title]), [[A, '甲']]);
+  assert.match((await run('find', '没有这个')).stdout, /没有标题含「没有这个」的会话/);
+  assert.deepEqual(JSON.parse((await run('find', '--json')).stdout).length, 2);
+  // 写操作走同一条路
+  const tag = (await host.api({ op: 'create', name: '论文', color: '#5B8DEF' })).tags.find(item => item.name === '论文');
+  assert.match((await run('tag', A, '论文')).stdout, new RegExp('已打标 ' + A + ' <- 论文'));
+  assert.deepEqual((await host.api()).assignments[A], [tag.id]);
 });

@@ -11,6 +11,9 @@
 ## AI 怎么调
 
 ```powershell
+# 先按标题找到会话 id（不给关键词就列全部；--json 机器可读）
+node scripts/labels.mjs find 英语
+
 # 压制 +2 小时 / 到今晚 21:00 / 到指定 ISO 时间
 node scripts/labels.mjs snooze <sessionId|this> +2h
 node scripts/labels.mjs snooze session-xxxx 21:00
@@ -20,7 +23,9 @@ node scripts/labels.mjs snooze session-xxxx 2026-11-28T09:00:00
 node scripts/labels.mjs unsnooze <sessionId|this>
 ```
 
-或直接走 HTTP（本机回环 + `X-DSH-Local-Token`）：
+脚本自己找正在运行的 dsh：`--url` → 环境变量 `DSH_WEB_URL`（dsh 会话里的工具自带）→ 宿主落盘的 `~/.dsh/session-labels/web-<profile>.json`（端口就绪后写入，默认优先 `desktop`）。同一套用法做成了技能：`npm run skill:install`。
+
+或直接走 HTTP（本机回环 + `X-DSH-Local-Token`；地址取上面那个文件里的 `url`）：
 
 ```
 POST /youxia-session-labels/api
