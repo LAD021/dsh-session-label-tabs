@@ -47,12 +47,12 @@ window.__ModuleLoader__.load({
     //   置顶块（同一套规则，见 rankPinned）
     //   → 没在跑的（目标停了、受阻了、在等你回答，都不另算，一律按越久没动越靠上）
     //   → 正在跑（回合正在进行，或刚停不到 3 秒——不用盯着，沉到末尾）
-    //   → 被压制（先解锁的在前）
+    //   → 被雪藏（先解锁的在前）
     //   → 等待中
-    // 每一段内部都按「越久没动越靠上」排。到点的压制不算压制，会话立刻回到它该在的段。
+    // 每一段内部都按「越久没动越靠上」排。到点的雪藏不算雪藏，会话立刻回到它该在的段。
     // 「正在跑」只看回合是否在飞，不看目标状态：目标 active 只说明目标启用着，停下、重启后都还是 active。
 
-    /** 还没到期的压制：会话 id → 解锁毫秒时间戳。 */
+    /** 还没到期的雪藏：会话 id → 解锁毫秒时间戳。 */
     function activeSnoozes(snoozes, now = Date.now()) {
       const map = new Map();
       for (const [sessionId, until] of Object.entries(snoozes || {})) {
@@ -61,7 +61,7 @@ window.__ModuleLoader__.load({
       return map;
     }
 
-    /** 最近一个解锁时刻；没有压制中的会话返回 0。用来定时重算。 */
+    /** 最近一个解锁时刻；没有雪藏中的会话返回 0。用来定时重算。 */
     function nextUnlock(snoozes, now = Date.now()) {
       let at = 0;
       for (const until of activeSnoozes(snoozes, now).values()) if (!at || until < at) at = until;
@@ -102,7 +102,7 @@ window.__ModuleLoader__.load({
 
     /**
      * 一批会话的顺序，置顶块和其余会话共用这一份：
-     *   没在跑的（越久没动越靠上）→ 正在跑（越久没动越靠上）→ 被压制（先解锁的在前）→ 等待中（越久没动越靠上）
+     *   没在跑的（越久没动越靠上）→ 正在跑（越久没动越靠上）→ 被雪藏（先解锁的在前）→ 等待中（越久没动越靠上）
      * 空白会话不参与。
      */
     function orderOf(items, { waiting, snoozes, running, now }) {
@@ -533,10 +533,10 @@ window.__ModuleLoader__.load({
           const ids = new Set(idsFor(state, sessionId));
           const tags = state.tags.filter(tag => ids.has(tag.id));
           const shown = state.appearance === 'marks' ? tags : tags.slice(1);
-          // 被压制（snooze）的会话：行上的相对时间换成括号里的解锁时间（官方的时间元素由样式藏起来），到点自动恢复。
+          // 被雪藏（snooze）的会话：行上的相对时间换成括号里的解锁时间（官方的时间元素由样式藏起来），到点自动恢复。
           const until = Number(state.snoozes?.[sessionId]);
           const held = until > Date.now();
-          // 刚解除压制、用户还没回话：时间后面挂一个小图标；上次发言时间晚于解除时刻就消失。
+          // 刚解除雪藏、用户还没回话：时间后面挂一个小图标；上次发言时间晚于解除时刻就消失。
           const since = Number(state.released?.[sessionId]);
           const updatedAt = Number(catalog.items?.find(item => item.sessionId === sessionId)?.updatedAt || 0);
           const justReleased = !held && since > 0 && updatedAt <= since;
@@ -545,8 +545,8 @@ window.__ModuleLoader__.load({
           return h(React.Fragment, {},
             shown.length > 0 && h('span', { className: 'yxsl-marks', title: label, 'aria-label': `标签：${label}` },
               ...shown.map(tag => h(TagIcon, { key: tag.id, size: 12, color: tone(tag.color), filled: true }))),
-            // 压制中：小胶囊 = 小锁 + 时间（加粗等宽）+「解锁」；跨天时前面带日期。
-            held && h('span', { className: 'yxsl-snooze', 'data-yxsl-snooze': sessionId, title: `已压制，${unlockLabel(until)}自动解除；在这个会话里说话也会立刻解除`, 'aria-label': unlockLabel(until) },
+            // 雪藏中：小胶囊 = 小锁 + 时间（加粗等宽）+「解锁」；跨天时前面带日期。
+            held && h('span', { className: 'yxsl-snooze', 'data-yxsl-snooze': sessionId, title: `已雪藏${unlockLabel(until)}；在这个会话里说话也会立刻解除`, 'aria-label': unlockLabel(until) },
               h('svg', { width: 11, height: 11, viewBox: '0 0 16 16', 'aria-hidden': 'true', style: { display: 'block', flex: 'none' } },
                 h('path', { d: 'M5.6 6.6V5.3a2.4 2.4 0 0 1 4.8 0v1.3', fill: 'none', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round' }),
                 h('path', { d: 'M4.2 6.6h7.6c.9 0 1.6.7 1.6 1.6v3.6c0 .9-.7 1.6-1.6 1.6H4.2c-.9 0-1.6-.7-1.6-1.6V8.2c0-.9.7-1.6 1.6-1.6zm3.8 1.5a.9.9 0 0 0-.5 1.7v.9a.5.5 0 0 0 1 0v-.9a.9.9 0 0 0-.5-1.7z', fillRule: 'evenodd' })),
@@ -555,7 +555,7 @@ window.__ModuleLoader__.load({
                 h('span', { className: 'yxsl-snooze-time' }, time),
                 h('span', { className: 'yxsl-snooze-word' }, '解锁'),
               ]; })()),
-            justReleased && h('span', { className: 'yxsl-released', 'data-yxsl-released': sessionId, title: '刚解除压制，还没有你的反馈', 'aria-label': '刚解除压制，还没有你的反馈' },
+            justReleased && h('span', { className: 'yxsl-released', 'data-yxsl-released': sessionId, title: '刚解除雪藏，还没有你的反馈', 'aria-label': '刚解除雪藏，还没有你的反馈' },
               // 实心的对话气泡（「该你回话了」）：12px 下比细线条的箭头清楚。
               h('svg', { width: 12, height: 12, viewBox: '0 0 16 16', fill: 'currentColor', 'aria-hidden': 'true', style: { display: 'block' } },
                 h('path', { d: 'M3.5 2h9A2.5 2.5 0 0 1 15 4.5v5a2.5 2.5 0 0 1-2.5 2.5H8.6l-3.3 2.6c-.6.5-1.3 0-1.3-.6V12h-.5A2.5 2.5 0 0 1 1 9.5v-5A2.5 2.5 0 0 1 3.5 2zm2.2 4.25a.9.9 0 1 0 0 1.8.9.9 0 0 0 0-1.8zm2.3 0a.9.9 0 1 0 0 1.8.9.9 0 0 0 0-1.8zm2.3 0a.9.9 0 1 0 0 1.8.9.9 0 0 0 0-1.8z', fillRule: 'evenodd' }))))

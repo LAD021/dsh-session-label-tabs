@@ -48,12 +48,12 @@ test('find：按标题含关键词挑会话，不分大小写；不给关键词�
   assert.deepEqual(pickSessions(items, '').map(item => item.sessionId), ['a', 'b', 'c']);
 });
 
-test('find 的输出：标签写成名字，带压制到几点', () => {
+test('find 的输出：标签写成名字，带雪藏到几点', () => {
   const state = { tags: [{ id: 't1', name: '等待中' }], assignments: { a: ['t1', 'gone'] }, snoozes: { a: new Date(2026, 10, 27, 17, 0).getTime() } };
   const rows = sessionRows(state, [{ sessionId: 'a', title: '学英语', updatedAt: Date.now() - 3600000 }, { sessionId: 'b', title: '乙', updatedAt: Date.now() }]);
   assert.deepEqual(rows, [
     { sessionId: 'a', title: '学英语', updatedAt: rows[0].updatedAt, tags: ['等待中'], snoozedUntil: state.snoozes.a },
     { sessionId: 'b', title: '乙', updatedAt: rows[1].updatedAt, tags: [], snoozedUntil: null },
   ]);
-  assert.deepEqual(formatRows(rows), ['a · 学英语 · 1小时前 · 等待中 · 压制到 17:00 解锁', 'b · 乙 · 0分钟前']);
+  assert.deepEqual(formatRows(rows), ['a · 学英语 · 1小时前 · 等待中 · 雪藏到 17:00', 'b · 乙 · 0分钟前']);
 });

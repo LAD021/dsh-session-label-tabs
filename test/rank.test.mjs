@@ -7,7 +7,7 @@ import { rankSessions, rankPinned, runningIds, RUNNING_GRACE_MS, activeSnoozes, 
 const item = (sessionId, updatedAt, blank = false) => ({ sessionId, updatedAt, blank });
 const NOW = 1_000_000;
 
-test('单列表：没在跑的（旧→新）→ 正在跑 → 被压制（先解锁在前）→ 等待中（旧→新）；置顶与空会话不排', () => {
+test('单列表：没在跑的（旧→新）→ 正在跑 → 被雪藏（先解锁在前）→ 等待中（旧→新）；置顶与空会话不排', () => {
   const items = [
     item('pin', 9), item('blank', 9, true),
     item('rest-new', 800), item('rest-old', 100), item('spin', 700), item('me', 600),
@@ -15,7 +15,7 @@ test('单列表：没在跑的（旧→新）→ 正在跑 → 被压制（先�
   ];
   const out = rankSessions({ items, pinned: ['pin'], waiting: new Set(['wait-new', 'wait-old']),
     snoozes: { 'hold-early': NOW + 1000, 'hold-late': NOW + 5000 }, running: new Set(['spin']), now: NOW });
-  // hold-early 最新但先解锁，所以排在 hold-late 前：被压制的按解锁时间，不按活跃时间。
+  // hold-early 最新但先解锁，所以排在 hold-late 前：被雪藏的按解锁时间，不按活跃时间。
   // 正在跑的（spin）沉到普通段末尾：一旦在运行就往下排。
   assert.deepEqual(out, ['rest-old', 'me', 'rest-new', 'spin', 'hold-early', 'hold-late', 'wait-old', 'wait-new']);
 });
@@ -47,7 +47,7 @@ test('runningIds：回合在飞的，加上刚停不到 3 秒的（跨过目标�
   assert.deepEqual([...runningIds()], []);
 });
 
-test('到点的压制不算压制：回普通段原位；压着的按解锁时间先后', () => {
+test('到点的雪藏不算雪藏：回普通段原位；压着的按解锁时间先后', () => {
   const items = [item('old', 100), item('mid', 300), item('x', 200), item('y', 250)];
   const snoozes = { x: NOW + 10_000, y: NOW + 30_000 };
   // 都压着：x 先解锁，排在 y 前
@@ -89,7 +89,7 @@ test('客户端内联的排序模块与 lib/rank.js 一致（改了 lib/rank.js 
   assert.equal(inlined[1], expected);
 });
 
-test('rankPinned：置顶块按同一套规则排（没在跑的旧→新 → 正在跑 → 被压制 → 等待中）；不在可见名单里的置顶排最后', () => {
+test('rankPinned：置顶块按同一套规则排（没在跑的旧→新 → 正在跑 → 被雪藏 → 等待中）；不在可见名单里的置顶排最后', () => {
   const items = [item('fresh', 900), item('old', 100), item('spin', 700), item('hold', 500), item('wait', 50), item('mid', 300)];
   // 宿主当前的置顶顺序（最近置顶在前）；ghost 不在可见名单里
   const pinned = ['spin', 'wait', 'hold', 'fresh', 'ghost', 'old', 'mid'];

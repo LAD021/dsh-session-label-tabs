@@ -94,7 +94,7 @@ node scripts/labels.mjs remove 新标签
 CLI 怎么找到正在运行的 dsh：`--url` → 环境变量 `DSH_WEB_URL`（dsh 会话里的工具自带）→ 宿主落盘的
 `%USERPROFILE%\.dsh\session-labels\web-<profile>.json`（dsh 每次启动端口都变；默认优先 `desktop`，多个 profile 同时开着用 `--profile` 指定）。
 
-### 会话级操作（改标题 / 归档 / 压制）
+### 会话级操作（改标题 / 归档 / 雪藏）
 
 标签库之外，同一路由也转发 Host 自己的会话服务：
 
@@ -107,7 +107,7 @@ CLI 怎么找到正在运行的 dsh：`--url` → 环境变量 `DSH_WEB_URL`（d
 
 CLI：`node scripts/labels.mjs rename <id|this> 新标题`、`... archive <id>`、`... unarchive <id>`、`... snooze <id> +2h|17:00`、`... unsnooze <id>`。
 
-## 技能：让 AI 助手会改标签、压制、改名、归档
+## 技能：让 AI 助手会改标签、雪藏、改名、归档
 
 包里带 `skills/dsh-session-labels/SKILL.md`，内容就是上面这套 CLI 的用法。装进本机技能目录：
 
@@ -135,7 +135,7 @@ npm run skill:install        # 默认装到 ~/.agents/skills/dsh-session-labels/
 置顶会话（块内同一套规则排）
 没在跑的会话（越久没回复越靠上）
 正在跑的会话（回合在飞；目标启用着但没在跑的不算）
-被压制的会话（按解锁时间）
+被雪藏的会话（按解锁时间）
 带「等待中」标签的会话
 ```
 
@@ -143,10 +143,10 @@ npm run skill:install        # 默认装到 ~/.agents/skills/dsh-session-labels/
 
 - 从官方 `sidebar.workspaces` 条目上取视图存储句柄（`entry.store.create()`），把 `orderBy` 写成自定义值 `yxsl-smart-sort`，并按工作区把算好的顺序写进 `sessionOrderByAccount`。官方渲染在非「最近更新」时一律读账本，宿主的顺序同步只在「手动排序」下运行——因此不再包组件、不掐 `syncSessionOrders`、不禁拖拽。
 - 用户拖拽或选原生两项时 `orderBy` 变回 `manual` / `updated`，插件视为退出并停止写入；再选「智能排序」可随时回来。卸载插件时自动还原进入前的排序方式与手动顺序。
-- 规则只有一份实现：`lib/rank.js`（置顶块 → 没在跑的（旧→新）→ 正在跑 → 被压制按解锁时间 → 等待中），每次用当前时间现算；
+- 规则只有一份实现：`lib/rank.js`（置顶块 → 没在跑的（旧→新）→ 正在跑 → 被雪藏按解锁时间 → 等待中），每次用当前时间现算；
   置顶块内也是这个顺序，在页面里直接换显示顺序，不动宿主的置顶记录；
-  压制期间行上的相对时间换成带小锁的胶囊（🔒 HH:MM 解锁）；解除后、你回话前挂琥珀色的对话气泡图标。改规则只改这个文件，再跑 `npm run build:client` 内联进客户端。
-  压制（AI 专用）见 [docs/snooze.md](./docs/snooze.md)。测试：`npm run test:all`（单测 + 隔离实例端到端）。
+  雪藏期间行上的相对时间换成带小锁的胶囊（🔒 HH:MM 解锁）；解除后、你回话前挂琥珀色的对话气泡图标。改规则只改这个文件，再跑 `npm run build:client` 内联进客户端。
+  雪藏（AI 专用）见 [docs/snooze.md](./docs/snooze.md)。测试：`npm run test:all`（单测 + 隔离实例端到端）。
 
 ## HTTP API
 

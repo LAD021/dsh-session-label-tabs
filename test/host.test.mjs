@@ -83,7 +83,7 @@ test('快照：没打标签的会话也在 items 里', async t => {
   assert.deepEqual(state.sessions.items.map(item => item.sessionId).sort(), [A, B].sort());
 });
 
-test('到期清扫：到期的压制在出快照时搬进 released', async t => {
+test('到期清扫：到期的雪藏在出快照时搬进 released', async t => {
   const host = await start(); t.after(() => host.stop());
   // 余量留足：多个测试文件并行时机器会慢，120ms 会在第一次查询返回前就过期
   const until = Date.now() + 1500;

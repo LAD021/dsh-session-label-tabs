@@ -8,7 +8,7 @@
 //   PLAYWRIGHT_CORE   playwright-core 包目录，默认 ~/.dsh/mcp/node_modules/playwright-core；浏览器用系统 Edge
 //   DSH_PLUGIN_DIR    给了就验这个目录里的插件（比如还没覆盖到线上的一份副本），不给就验线上装的那份
 // 注意:
-//   - 会真实改动标签库：两个普通会话被短暂压制（线上窗口里能看到），结束后清除它们的「刚解除」标记。
+//   - 会真实改动标签库：两个普通会话被短暂雪藏（线上窗口里能看到），结束后清除它们的「刚解除」标记。
 //   - 影子宿主和线上宿主共用 workspace.json：端到端里不做会写它的操作（置顶、归档）。
 //   - 影子 profile 名 e2e-shadow，脚本结束时删除。
 import { spawn, spawnSync } from 'node:child_process';
@@ -157,7 +157,7 @@ async function scenario(browser, url) {
   }, command || null);
   const rows = () => page.$$eval('[data-row-key^="session:"]', els => els.map(e => e.getAttribute('data-row-key').slice(8)));
   const rowText = id => page.$eval(`[data-row-key="session:${id}"]`, el => el.innerText.replace(/\s+/g, ' ').trim()).catch(() => null);
-  // 行上官方的相对时间元素（压制期间应被换成解锁时间）
+  // 行上官方的相对时间元素（雪藏期间应被换成解锁时间）
   const timeInfo = id => page.$eval(`[data-row-key="session:${id}"]`, el => {
     const time = el.querySelector('[class*="timestamp"]') || el.querySelector('[class*="Rows_time"]');
     return time ? { text: time.textContent.trim(), display: getComputedStyle(time).display } : null;
@@ -166,7 +166,7 @@ async function scenario(browser, url) {
   const releasedBadge = id => page.$(`[data-yxsl-released="${id}"]`).then(el => !!el).catch(() => false);
 
   // 裁判公式（独立于插件实现，按 docs/snooze.md）。侧栏的实时状态（等你回答 / 回合进行中）裁判读不到，隔离宿主里也没有。
-  // 同一条规则分别用在置顶的和非置顶的会话上：没在跑的（旧→新）→ 被压制（先解锁在前）→ 等待中。
+  // 同一条规则分别用在置顶的和非置顶的会话上：没在跑的（旧→新）→ 被雪藏（先解锁在前）→ 等待中。
   const oracle = (state, dom) => {
     const now = Date.now(), rendered = new Set(dom);
     const items = state.sessions.items.filter(item => !item.blank && rendered.has(item.sessionId));
@@ -201,7 +201,7 @@ async function scenario(browser, url) {
 
   await sleep(12000);                                   // 等几轮 5 秒轮询
   let s = await snap();
-  check('智能排序：置顶 → 没在跑的（旧→新）→ 正在跑 → 压制 → 等待中', !diff(s), diff(s) || `非置顶 ${s.o.expected.length} 行与裁判公式一致`);
+  check('智能排序：置顶 → 没在跑的（旧→新）→ 正在跑 → 雪藏 → 等待中', !diff(s), diff(s) || `非置顶 ${s.o.expected.length} 行与裁判公式一致`);
   // 置顶块：在页面里直接换成规则顺序，不发重排请求、不动宿主的置顶记录
   const domPinned = s.dom.filter(id => s.o.pinned.has(id));
   const hostPinned = s.state.sessions.pinned.filter(id => s.o.pinnedOrder.includes(id));
@@ -220,7 +220,7 @@ async function scenario(browser, url) {
   const plain = s.o.idle;
   if (plain.length < 3) { check('有可用的普通会话做测试对象', false, `只有 ${plain.length} 个`); await context.close(); return; }
   const [A, B] = [plain[0], plain[Math.floor(plain.length / 2)]];
-  // 测试对象身上可能已有「刚解除」标记（比如用户自己的压制刚到期）：先记下原值，收尾时原样还原
+  // 测试对象身上可能已有「刚解除」标记（比如用户自己的雪藏刚到期）：先记下原值，收尾时原样还原
   const releasedBefore = { [A]: s.state.released?.[A], [B]: s.state.released?.[B] };
   const timeBefore = await timeInfo(A);
   const untilA = Date.now() + 20000, untilB = Date.now() + 60000;
@@ -228,13 +228,13 @@ async function scenario(browser, url) {
   await api({ op: 'snooze', sessionId: B, until: untilB });
   await sleep(7000);
   s = await snap();
-  check('被压制的沉到普通段之后，并按解锁时间先后排', !diff(s), diff(s) || `A=${titleOf(s.state, A)}（先解锁）B=${titleOf(s.state, B)}`);
+  check('被雪藏的沉到普通段之后，并按解锁时间先后排', !diff(s), diff(s) || `A=${titleOf(s.state, A)}（先解锁）B=${titleOf(s.state, B)}`);
   const labelA = await label(A);
-  check('压制期间行上写了解封时间（带锁图标）', !!labelA && labelA.includes(hhmm(untilA)) && labelA.includes('解锁') && (await page.$(`[data-yxsl-snooze="${A}"] svg`)) !== null, labelA || '没找到');
+  check('雪藏期间行上写了解封时间（带锁图标）', !!labelA && labelA.includes(hhmm(untilA)) && labelA.includes('解锁') && (await page.$(`[data-yxsl-snooze="${A}"] svg`)) !== null, labelA || '没找到');
   const timeHeld = await timeInfo(A);
-  check('压制期间原来的相对时间换成了解锁时间', !!timeHeld && timeHeld.display === 'none', timeHeld ? `时间元素「${timeHeld.text}」display=${timeHeld.display}` : '没找到时间元素');
+  check('雪藏期间原来的相对时间换成了解锁时间', !!timeHeld && timeHeld.display === 'none', timeHeld ? `时间元素「${timeHeld.text}」display=${timeHeld.display}` : '没找到时间元素');
 
-  // 到点回位：到点之前裁判仍把它算压制、行序也一致，所以要等「裁判不再算它压制」之后再比
+  // 到点回位：到点之前裁判仍把它算雪藏、行序也一致，所以要等「裁判不再算它雪藏」之后再比
   while (Date.now() < untilA - 1500) await sleep(100);
   let back = null;
   const limit = untilA + 6000;
@@ -247,7 +247,7 @@ async function scenario(browser, url) {
   check('回位后：解封时间消失、相对时间恢复', (await label(A)) === null && (await timeInfo(A))?.display !== 'none');
   check('到期解除后、还没回话：行上挂「刚解除」图标', await releasedBadge(A));
   s = await snap();
-  check('宿主把到期的压制搬进了 released', s.state.snoozes[A] === undefined && typeof s.state.released[A] === 'number');
+  check('宿主把到期的雪藏搬进了 released', s.state.snoozes[A] === undefined && typeof s.state.released[A] === 'number');
   check('另一个还压着，行上仍有解封时间', s.o.snoozed.includes(B) && (await label(B)) !== null);
 
   // 手动解除
@@ -276,7 +276,7 @@ try {
   host?.stop();
   removeShadow();
 }
-// 收尾：把两个测试对象身上的「刚解除压制」标记还原成测试前的样子（原先没有就去掉，原先有就写回原值）
+// 收尾：把两个测试对象身上的「刚解除雪藏」标记还原成测试前的样子（原先没有就去掉，原先有就写回原值）
 if (tested) {
   const [A, B, releasedBefore] = tested;
   const db = new DatabaseSync(join(dshHome, 'session-labels', 'labels.sqlite'));

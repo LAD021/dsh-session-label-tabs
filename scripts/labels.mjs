@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * 本地脚本通道：用 ~/.dsh/session-labels/local.token 直接读写会话的标签、标题、归档、压制。
+ * 本地脚本通道：用 ~/.dsh/session-labels/local.token 直接读写会话的标签、标题、归档、雪藏。
  * 用法：
  *   node scripts/labels.mjs find [关键词] [--json]     按标题找会话、拿 sessionId；不给关键词就列全部
  *   node scripts/labels.mjs list
@@ -133,7 +133,7 @@ async function main() {
     const r = await call('POST', { op: 'archive', sessionId: sid(target), archived });
     console.log((archived ? '已归档 ' : '已取消归档 ') + sid(target) + '（当前归档总数 ' + (r.archivedSessionIds?.length ?? '?') + '）');
   } else if (cmd === 'snooze') {
-    // 「压制」：AI 专用。把会话压到某个时间之后再回到正常分组。
+    // 「雪藏」：AI 专用。把会话压到某个时间之后再回到正常分组。
     // 支持 +90m / +2h / +3d、当天 14:00（已过则顺延到明天）、ISO 时间。
     const [target, ...when] = rest;
     if (!target || when.length === 0) throw new Error('用法：snooze <sessionId|this> <+2h | HH:MM | ISO>');
@@ -141,13 +141,13 @@ async function main() {
     const until = parseWhen(when.join(' '));
     await connect();
     const r = await call('POST', { op: 'snooze', sessionId, until });
-    console.log('已压制到 ' + new Date(r.snoozes[sessionId]).toLocaleString('zh-CN', { hour12: false }));
+    console.log('已雪藏到 ' + new Date(r.snoozes[sessionId]).toLocaleString('zh-CN', { hour12: false }));
   } else if (cmd === 'unsnooze') {
     const [target] = rest;
     if (!target) throw new Error('用法：unsnooze <sessionId|this>');
     await connect();
     await call('POST', { op: 'unsnooze', sessionId: sid(target) });
-    console.log('已解除压制 ' + sid(target));
+    console.log('已解除雪藏 ' + sid(target));
   } else if (cmd === 'remove') {
     const [name] = rest;
     if (!name) throw new Error('用法：remove <标签名>');
