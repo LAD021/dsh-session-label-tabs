@@ -17,6 +17,11 @@ export interface TagSnapshot {
    * 服务端读不到时缺省为空数组，等于不隐藏。
    */
   sessions?: { empty?: string[] }
+  /**
+   * 「压制」：会话 → 解锁时间（毫秒时间戳）。只由 AI 通过 API 写，界面没有入口。
+   * 被压制的会话排在普通会话之后、「等待中」之前，并按解锁时间升序。
+   */
+  snoozes?: Record<string, number>
 }
 
 export type TagSelection = 'all' | 'untagged' | string
@@ -24,7 +29,7 @@ export type TagSelection = 'all' | 'untagged' | string
 export const TAGS_ENDPOINT = '/youxia-session-labels/api'
 const ENDPOINT = TAGS_ENDPOINT
 const SELECTION_KEY = 'youxia-session-labels:selected'
-const EMPTY: TagSnapshot = { tags: [], assignments: {}, sessions: { empty: [] } }
+const EMPTY: TagSnapshot = { tags: [], assignments: {}, sessions: { empty: [] }, snoozes: {} }
 
 /** 最近一次成功读取的快照：换组件实例时先画上一次的，避免闪烁。 */
 let cached: TagSnapshot = EMPTY
@@ -90,6 +95,7 @@ export function useTags(): TagSnapshot {
           tags: value.tags,
           assignments: value.assignments ?? {},
           sessions: { empty: value.sessions?.empty ?? [] },
+          snoozes: value.snoozes ?? {},
         }
         setSnapshot(cached)
       } catch {

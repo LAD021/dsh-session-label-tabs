@@ -1052,9 +1052,19 @@ export function WorkspaceBrowser({
         .filter(id => pinnedRank.has(id))
         .sort((left, right) => (pinnedRank.get(left) ?? 0) - (pinnedRank.get(right) ?? 0))
       const rest = inScope.filter(id => !pinnedRank.has(id))
-      const ordinary = rest.filter(id => !waiting.has(id)).sort((left, right) => recency(left) - recency(right))
+      const snoozes = (tagSnapshot.snoozes ?? {}) as Record<string, number>
+      const now = Date.now()
+      const snoozedUntil = (id: SessionId): number => {
+        const until = snoozes[id]
+        return typeof until === 'number' && until > now ? until : 0
+      }
+      // 三段：未压制（旧→新）→ 被压制（按解锁时间升序）→ 等待中（旧→新）。
+      const live = rest.filter(id => !waiting.has(id) && snoozedUntil(id) === 0)
+      const held = rest.filter(id => !waiting.has(id) && snoozedUntil(id) > 0)
+        .sort((left, right) => snoozedUntil(left) - snoozedUntil(right))
       const deferred = rest.filter(id => waiting.has(id)).sort((left, right) => recency(left) - recency(right))
-      return [...pinned, ...ordinary, ...deferred]
+      const ordinary = live.sort((left, right) => recency(left) - recency(right))
+      return [...pinned, ...ordinary, ...held, ...deferred]
     }
   }, [list.byId, pinnedSessionIds, tagSnapshot])
   const rowState = useMemo<SessionRowState>(
@@ -1099,6 +1109,39 @@ export function WorkspaceBrowser({
       currentBlank !== undefined && flatMemberIds.includes(currentBlank) ? currentBlank : undefined,
     )
   }, [currentBlank, flatMemberIds, list.byId, orderBy, orderState, sessionOrderByAccount])
+  // 被压制的会话：把行上的相对时间换成「（HH:MM 解锁）」，解锁后自动还原。
+  // 官方行组件不暴露时间节点的 props，这里按行 key 打补丁（和着色同一套路）。
+  const snoozes = tagSnapshot.snoozes ?? {}
+  useEffect(() => {
+    if (Object.keys(snoozes).length === 0) return
+    const pad = (value: number): string => String(value).padStart(2, '0')
+    const label = (until: number): string => {
+      const when = new Date(until)
+      const today = new Date()
+      const sameDay = when.getFullYear() === today.getFullYear()
+        && when.getMonth() === today.getMonth() && when.getDate() === today.getDate()
+      return sameDay ? `（${pad(when.getHours())}:${pad(when.getMinutes())} 解锁）` : `（${when.getMonth() + 1}/${when.getDate()} ${pad(when.getHours())}:${pad(when.getMinutes())} 解锁）`
+    }
+    const paint = (): void => {
+      const now = Date.now()
+      for (const row of document.querySelectorAll('[data-row-key^="session:"]')) {
+        const sessionId = (row.getAttribute('data-row-key') ?? '').slice('session:'.length)
+        const cell = row.querySelector('[class*="timestamp"]') as HTMLElement | null
+        if (!cell) continue
+        const until = snoozes[sessionId]
+        if (typeof until === 'number' && until > now) {
+          if (cell.dataset.yxslOriginal === undefined) cell.dataset.yxslOriginal = cell.textContent ?? ''
+          cell.textContent = label(until)
+        } else if (cell.dataset.yxslOriginal !== undefined) {
+          cell.textContent = cell.dataset.yxslOriginal
+          delete cell.dataset.yxslOriginal
+        }
+      }
+    }
+    paint()
+    const timer = window.setInterval(paint, 1500)
+    return () => { window.clearInterval(timer) }
+  }, [snoozes])
   // 标签筛选：空会话（正在新建的那条）永远保留，否则新建后立刻被筛没。
   const tagVisible = useMemo(() => {
     if (tagSelection === 'all') return null

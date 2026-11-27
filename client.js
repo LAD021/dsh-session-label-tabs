@@ -219,8 +219,8 @@ window.__ModuleLoader__.load({
             const updated = find(t.updated);
             if (!updated) return;
             // 菜单重渲染会带走我们插入的节点：以「当前 DOM 里还有没有」为准，而不是记在原节点上。
-            if (updated.nextElementSibling?.hasAttribute?.('data-yxsl-smart-sort')) return;
-            if (updated.parentElement?.querySelector?.('[data-yxsl-smart-sort]')) return;
+            const existing = updated.parentElement?.querySelector?.('[data-yxsl-smart-sort]');
+            if (existing) { try { syncSmartCheck(existing); } catch { /* 勾选态纯装饰 */ } return; }
             const clone = updated.cloneNode(true);
             const swap = node => {
               if (node.nodeType === 3 && node.nodeValue.includes(t.updated)) node.nodeValue = node.nodeValue.replace(t.updated, t.smart);
@@ -240,6 +240,50 @@ window.__ModuleLoader__.load({
               setTidy(true);
             }, true);
             updated.after(clone);
+            syncSmartCheck(clone);
+          };
+          /** 读官方视图存储里的排序值：智能排序是自定义值。 */
+          const currentOrderBy = () => {
+            try { return JSON.parse(window.localStorage.getItem('dsh.workspace.view.v5') || '{}').orderBy; }
+            catch { return undefined; }
+          };
+          /**
+           * 智能排序被选中时，宿主的选中态落在谁身上都不对（它只认 manual/updated），
+           * 所以由我们自己给克隆项画勾，并把原生两项的勾临时藏掉，保证同时只有一个勾。
+           */
+          const syncSmartCheck = clone => {
+            const on = currentOrderBy() === TIDY_ORDER;
+            const mine = clone.querySelector('svg[data-yxsl-smart-check]');
+            if (on) {
+              if (!mine) {
+                const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+                svg.setAttribute('data-yxsl-smart-check', '1');
+                svg.setAttribute('width', '16');
+                svg.setAttribute('height', '16');
+                svg.setAttribute('viewBox', '0 0 16 16');
+                svg.setAttribute('fill', 'none');
+                svg.setAttribute('stroke', 'currentColor');
+                svg.setAttribute('stroke-width', '1.6');
+                svg.setAttribute('stroke-linecap', 'round');
+                svg.setAttribute('stroke-linejoin', 'round');
+                svg.style.marginLeft = 'auto';
+                const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+                path.setAttribute('d', 'M3.2 8.6l3.1 3.1 6.5-7.4');
+                svg.append(path);
+                clone.append(svg);
+              }
+              for (const item of document.querySelectorAll('[role="menuitem"], [data-menu-item]')) {
+                if (item === clone) continue;
+                const check = item.querySelector('svg[class*="_check"]');
+                if (check) check.style.display = 'none';
+              }
+            } else {
+              mine?.remove();
+              for (const item of document.querySelectorAll('[role="menuitem"], [data-menu-item]')) {
+                const check = item.querySelector('svg[class*="_check"]');
+                if (check) check.style.display = '';
+              }
+            }
           };
           const observer = new MutationObserver(() => { try { decorate(); } catch { /* 菜单结构变了就当没有 */ } });
           observer.observe(document.body, { childList: true, subtree: true });

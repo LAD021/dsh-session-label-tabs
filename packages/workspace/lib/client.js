@@ -2307,7 +2307,7 @@ var import_react4 = require("react");
 var TAGS_ENDPOINT = "/youxia-session-labels/api";
 var ENDPOINT = TAGS_ENDPOINT;
 var SELECTION_KEY = "youxia-session-labels:selected";
-var EMPTY = { tags: [], assignments: {}, sessions: { empty: [] } };
+var EMPTY = { tags: [], assignments: {}, sessions: { empty: [] }, snoozes: {} };
 var cached = EMPTY;
 function readSelection() {
   try {
@@ -2356,7 +2356,8 @@ function useTags() {
         cached = {
           tags: value.tags,
           assignments: value.assignments ?? {},
-          sessions: { empty: value.sessions?.empty ?? [] }
+          sessions: { empty: value.sessions?.empty ?? [] },
+          snoozes: value.snoozes ?? {}
         };
         setSnapshot(cached);
       } catch {
@@ -3422,9 +3423,17 @@ function WorkspaceBrowser({
       const inScope = memberIds.filter((id) => list.byId[id] !== void 0);
       const pinned = inScope.filter((id) => pinnedRank.has(id)).sort((left, right) => (pinnedRank.get(left) ?? 0) - (pinnedRank.get(right) ?? 0));
       const rest = inScope.filter((id) => !pinnedRank.has(id));
-      const ordinary = rest.filter((id) => !waiting.has(id)).sort((left, right) => recency(left) - recency(right));
+      const snoozes2 = tagSnapshot.snoozes ?? {};
+      const now = Date.now();
+      const snoozedUntil = (id) => {
+        const until = snoozes2[id];
+        return typeof until === "number" && until > now ? until : 0;
+      };
+      const live = rest.filter((id) => !waiting.has(id) && snoozedUntil(id) === 0);
+      const held = rest.filter((id) => !waiting.has(id) && snoozedUntil(id) > 0).sort((left, right) => snoozedUntil(left) - snoozedUntil(right));
       const deferred = rest.filter((id) => waiting.has(id)).sort((left, right) => recency(left) - recency(right));
-      return [...pinned, ...ordinary, ...deferred];
+      const ordinary = live.sort((left, right) => recency(left) - recency(right));
+      return [...pinned, ...ordinary, ...held, ...deferred];
     };
   }, [list.byId, pinnedSessionIds, tagSnapshot]);
   const rowState = (0, import_react7.useMemo)(
@@ -3457,6 +3466,38 @@ function WorkspaceBrowser({
       currentBlank !== void 0 && flatMemberIds.includes(currentBlank) ? currentBlank : void 0
     );
   }, [currentBlank, flatMemberIds, list.byId, orderBy, orderState, sessionOrderByAccount]);
+  const snoozes = tagSnapshot.snoozes ?? {};
+  (0, import_react7.useEffect)(() => {
+    if (Object.keys(snoozes).length === 0) return;
+    const pad = (value) => String(value).padStart(2, "0");
+    const label = (until) => {
+      const when = new Date(until);
+      const today = /* @__PURE__ */ new Date();
+      const sameDay = when.getFullYear() === today.getFullYear() && when.getMonth() === today.getMonth() && when.getDate() === today.getDate();
+      return sameDay ? `\uFF08${pad(when.getHours())}:${pad(when.getMinutes())} \u89E3\u9501\uFF09` : `\uFF08${when.getMonth() + 1}/${when.getDate()} ${pad(when.getHours())}:${pad(when.getMinutes())} \u89E3\u9501\uFF09`;
+    };
+    const paint = () => {
+      const now = Date.now();
+      for (const row of document.querySelectorAll('[data-row-key^="session:"]')) {
+        const sessionId = (row.getAttribute("data-row-key") ?? "").slice("session:".length);
+        const cell = row.querySelector('[class*="timestamp"]');
+        if (!cell) continue;
+        const until = snoozes[sessionId];
+        if (typeof until === "number" && until > now) {
+          if (cell.dataset.yxslOriginal === void 0) cell.dataset.yxslOriginal = cell.textContent ?? "";
+          cell.textContent = label(until);
+        } else if (cell.dataset.yxslOriginal !== void 0) {
+          cell.textContent = cell.dataset.yxslOriginal;
+          delete cell.dataset.yxslOriginal;
+        }
+      }
+    };
+    paint();
+    const timer = window.setInterval(paint, 1500);
+    return () => {
+      window.clearInterval(timer);
+    };
+  }, [snoozes]);
   const tagVisible = (0, import_react7.useMemo)(() => {
     if (tagSelection === "all") return null;
     return (sessionId) => list.byId[sessionId]?.blank === true || tagAllows(tagSnapshot, tagSelection, sessionId);

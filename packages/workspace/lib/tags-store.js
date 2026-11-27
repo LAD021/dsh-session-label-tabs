@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 
-export const emptyState = () => ({ version: 1, revision: 0, tags: [], assignments: {}, appearance: 'tint' });
+export const emptyState = () => ({ version: 1, revision: 0, tags: [], assignments: {}, snoozes: {}, appearance: 'tint' });
 export function invalid(message, status = 400) { return Object.assign(new Error(message), { status }); }
 const own = (object, key) => Object.prototype.hasOwnProperty.call(object, key);
 function text(value, label, max = 64) {
@@ -110,6 +110,19 @@ export function reduce(state, command, idFactory = randomUUID) {
       break;
     }
     // 记下已应用过的配置文件指纹，避免每次启动都覆盖用户手动改过的样式。
+    // 「压制」：AI 专用，没有界面入口。snoozed 会话沉到「等待中」上面一层，
+    // 直到 until（毫秒时间戳）为止；解锁时间一到自然回到正常分组。
+    case 'snooze': {
+      const id = sessionId(command.sessionId);
+      const until = Number(command.until);
+      if (!Number.isFinite(until) || until <= Date.now()) throw invalid('until 须为将来的毫秒时间戳');
+      if (!next.snoozes || typeof next.snoozes !== 'object') next.snoozes = {};
+      next.snoozes[id] = Math.round(until);
+      break;
+    }
+    case 'unsnooze':
+      if (next.snoozes) delete next.snoozes[sessionId(command.sessionId)];
+      break;
     case 'config': {
       if (typeof command.hash !== 'string' || !command.hash) throw invalid('hash 须为非空字符串');
       next.config = { hash: command.hash, at: Date.now() };

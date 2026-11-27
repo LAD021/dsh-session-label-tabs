@@ -44,6 +44,29 @@ const byName = (state, name) => {
   return hit;
 };
 
+
+/** 解析「多久之后」：+90m / +2h / +3d / 14:00 / ISO。 */
+function parseWhen(text) {
+  const raw = String(text).trim();
+  const relative = /^\+(\d+(?:\.\d+)?)\s*([mhd])$/i.exec(raw);
+  if (relative) {
+    const amount = Number(relative[1]);
+    const unit = relative[2].toLowerCase();
+    const ms = unit === 'm' ? amount * 60000 : unit === 'h' ? amount * 3600000 : amount * 86400000;
+    return Date.now() + ms;
+  }
+  const clock = /^(\d{1,2}):(\d{2})$/.exec(raw);
+  if (clock) {
+    const now = new Date();
+    const when = new Date(now.getFullYear(), now.getMonth(), now.getDate(), Number(clock[1]), Number(clock[2]), 0, 0);
+    if (when.getTime() <= now.getTime()) when.setDate(when.getDate() + 1);
+    return when.getTime();
+  }
+  const parsed = Date.parse(raw);
+  if (!Number.isNaN(parsed)) return parsed;
+  throw new Error('看不懂的时间：' + raw + '（支持 +90m / +2h / +3d / 14:00 / ISO）');
+}
+
 const [cmd, ...rest] = args;
 if (cmd === 'list') {
   const state = await call('GET');
@@ -80,6 +103,19 @@ if (cmd === 'list') {
   const archived = cmd === 'archive';
   const r = await call('POST', { op: 'archive', sessionId: sid(target), archived });
   console.log((archived ? '已归档 ' : '已取消归档 ') + sid(target) + '（当前归档总数 ' + (r.archivedSessionIds?.length ?? '?') + '）');
+} else if (cmd === 'snooze') {
+  // 「压制」：AI 专用。把会话压到某个时间之后再回到正常分组。
+  // 支持 +90m / +2h / +3d、当天 14:00（已过则顺延到明天）、ISO 时间。
+  const [target, ...when] = rest;
+  if (!target || when.length === 0) throw new Error('用法：snooze <sessionId|this> <+2h | HH:MM | ISO>');
+  const until = parseWhen(when.join(' '));
+  const r = await call('POST', { op: 'snooze', sessionId: sid(target), until });
+  console.log('已压制到 ' + new Date(r.snoozes[sid(target)]).toLocaleString('zh-CN', { hour12: false }));
+} else if (cmd === 'unsnooze') {
+  const [target] = rest;
+  if (!target) throw new Error('用法：unsnooze <sessionId|this>');
+  await call('POST', { op: 'unsnooze', sessionId: sid(target) });
+  console.log('已解除压制 ' + sid(target));
 } else if (cmd === 'remove') {
   const [name] = rest;
   if (!name) throw new Error('用法：remove <标签名>');
