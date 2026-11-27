@@ -38,11 +38,13 @@ window.__ModuleLoader__.load({
       return ids.filter(id => !seen.has(id));
     }
     /**
-     * 智能排序的顺序：置顶由宿主自己排在前面，这里只排后面两段——
-     * 普通会话（按时间正序，久未动的在前）在上，带「等待中」标签的会话（同样正序）沉底。
+     * 智能排序的顺序：置顶由宿主自己排在前面，这里只排后面三段——
+     * 普通会话（按时间正序，久未动的在前）在上，被压制（按解锁时间升序）居中，
+     * 带「等待中」标签的会话沉底。
+     * @param {Map<string, number>} snoozed 会话 id → 解锁毫秒时间戳（压制中的会话夹在普通与等待中之间）
      * @returns {Record<string, string[]>} 工作区 id → 该工作区的会话 id 顺序
      */
-    function tidyOrders(snapshot, { pinned = new Set(), waiting = new Set(), workspaceOf = {} } = {}) {
+    function tidyOrders(snapshot, { pinned = new Set(), waiting = new Set(), snoozed = new Map(), workspaceOf = {} } = {}) {
       if (!snapshot || !Array.isArray(snapshot.ids) || !snapshot.byId) return {};
       const buckets = new Map();
       for (const id of snapshot.ids) {
@@ -51,31 +53,41 @@ window.__ModuleLoader__.load({
         if (pinned.has(id)) continue;                  // 置顶由宿主自己放前面，写进手动顺序会把它挤下去
         const workspaceId = workspaceOf[id];
         if (typeof workspaceId !== 'string' || workspaceId === '') continue;
-        if (!buckets.has(workspaceId)) buckets.set(workspaceId, { ordinary: [], waiting: [] });
+        if (!buckets.has(workspaceId)) buckets.set(workspaceId, { ordinary: [], snoozed: [], waiting: [] });
         const bucket = buckets.get(workspaceId);
-        (waiting.has(id) ? bucket.waiting : bucket.ordinary).push({ id, at: Number(summary.updatedAt) || 0 });
+        const at = Number(summary.updatedAt) || 0;
+        if (waiting.has(id)) bucket.waiting.push({ id, at });
+        else if (snoozed.has(id)) bucket.snoozed.push({ id, at, until: Number(snoozed.get(id)) || 0 });
+        else bucket.ordinary.push({ id, at });
       }
-      // 这个视图是「该回谁」清单：越久没动的越靠上，所以按时间正序（旧的在前）。
+      // 这个视图是「该回谁」清单：越久没动的越靠上，所以按时间正序（旧的在前）；
+      // 被压制的段按「谁先解锁谁在前」，解锁先后比活跃时间优先。
       const byStaleness = (left, right) => left.at - right.at || (left.id < right.id ? -1 : 1);
+      const byUnlock = (left, right) => left.until - right.until || byStaleness(left, right);
       const orders = {};
       for (const [workspaceId, bucket] of buckets) {
-        orders[workspaceId] = [...bucket.ordinary.sort(byStaleness), ...bucket.waiting.sort(byStaleness)].map(entry => entry.id);
+        orders[workspaceId] = [...bucket.ordinary.sort(byStaleness), ...bucket.snoozed.sort(byUnlock), ...bucket.waiting.sort(byStaleness)].map(entry => entry.id);
       }
       return orders;
     }
-    /** flat（单一列表）分组的同款规则：置顶交给宿主，其余普通旧→新在前、「等待中」沉底。 */
-    function tidyOrdersFlat(snapshot, { pinned = new Set(), waiting = new Set() } = {}) {
+    /** flat（单一列表）分组的同款规则：置顶交给宿主，普通旧→新在前、被压制按解锁时间居中、「等待中」沉底。 */
+    function tidyOrdersFlat(snapshot, { pinned = new Set(), waiting = new Set(), snoozed = new Map() } = {}) {
       if (!snapshot || !Array.isArray(snapshot.ids) || !snapshot.byId) return [];
       const ordinary = [];
+      const snoozedList = [];
       const wait = [];
       for (const id of snapshot.ids) {
         const summary = snapshot.byId[id];
         if (!summary || summary.blank) continue;
         if (pinned.has(id)) continue;
-        (waiting.has(id) ? wait : ordinary).push({ id, at: Number(summary.updatedAt) || 0 });
+        const at = Number(summary.updatedAt) || 0;
+        if (waiting.has(id)) wait.push({ id, at });
+        else if (snoozed.has(id)) snoozedList.push({ id, at, until: Number(snoozed.get(id)) || 0 });
+        else ordinary.push({ id, at });
       }
       const byStaleness = (left, right) => left.at - right.at || (left.id < right.id ? -1 : 1);
-      return [...ordinary.sort(byStaleness), ...wait.sort(byStaleness)].map(entry => entry.id);
+      const byUnlock = (left, right) => left.until - right.until || byStaleness(left, right);
+      return [...ordinary.sort(byStaleness), ...snoozedList.sort(byUnlock), ...wait.sort(byStaleness)].map(entry => entry.id);
     }
     // 智能排序写进官方视图存储的自定义排序值：非「最近更新」即走手动账本，
     // 且宿主的顺序同步只在「手动排序」下运行，不会把它冲掉。
@@ -690,6 +702,14 @@ window.__ModuleLoader__.load({
                     }
                     return set;
                   }, [state.tags, state.assignments]);
+                  // 被压制（snooze）中的会话：Host 快照里只留未到期的，到点会被搬进 released。
+                  const snoozed = React.useMemo(() => {
+                    const map = new Map();
+                    for (const [sessionId, until] of Object.entries(state.snoozes || {})) {
+                      map.set(sessionId, Number(until) || 0);
+                    }
+                    return map;
+                  }, [state.snoozes]);
                   const prevSort = React.useRef(null);
                   const prevAccount = React.useRef(null);
                   const lastOrderBy = React.useRef(null);
@@ -718,8 +738,8 @@ window.__ModuleLoader__.load({
                     // 单一列表（flat）用专用键写一条总顺序；按工作区分组时每工作区各写一条。
                     const flat = cur.groupBy === 'flat';
                     const patch = flat
-                      ? { [FLAT_ORDER_KEY]: tidyOrdersFlat(snap, { pinned, waiting }) }
-                      : (() => { const per = tidyOrders(snap, { pinned, waiting, workspaceOf }); return Object.fromEntries(Object.entries(per).map(([k, v]) => [k, v.slice()])); })();
+                      ? { [FLAT_ORDER_KEY]: tidyOrdersFlat(snap, { pinned, waiting, snoozed }) }
+                      : (() => { const per = tidyOrders(snap, { pinned, waiting, snoozed, workspaceOf }); return Object.fromEntries(Object.entries(per).map(([k, v]) => [k, v.slice()])); })();
                     const keys = Object.keys(patch);
                     if (!keys.length || keys.every(key => !(patch[key] ?? []).length)) return;
                     const account = { ...cur.sessionOrderByAccount };
@@ -727,7 +747,7 @@ window.__ModuleLoader__.load({
                     const same = cur.orderBy === TIDY_ORDER && keys.every(key => JSON.stringify(cur.sessionOrderByAccount[key] ?? []) === JSON.stringify(account[key]));
                     if (same) return;
                     view.store.set({ ...cur, orderBy: TIDY_ORDER, sessionOrderByAccount: account });
-                  }, [view, tidyOn, catalog.items, catalog.pinned, catalog.workspaceOf, state.tags, state.assignments, f]);
+                  }, [view, tidyOn, catalog.items, catalog.pinned, catalog.workspaceOf, state.tags, state.assignments, snoozed, f]);
                   // HOTFIX 2026-11-25: 旧实现把 useSessions + useMemo 塞进 useCallback，
                   // 宿主调用时等于 Hook 套 Hook；dsh 0.2.2-rc.5 上会拿到空快照，把原生列表清空。
                   // 现在改为：顶层只取一次原始快照（rawSnapshot），过滤结果用 useMemo 算好，

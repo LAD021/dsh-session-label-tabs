@@ -115,3 +115,36 @@ test('tidyOrders：置顶不写、普通按时间正序（久未回复在前）�
   assert.equal(orders.w1.includes('s-pin'), false, '置顶交给宿主放最前');
   assert.equal(orders.w1.includes('s-blank'), false, '空白会话不参与排序');
 });
+
+test('tidyOrders/tidyOrdersFlat：被压制的夹在普通与等待中之间，按解锁时间升序', async () => {
+  const module = await load();
+  const snapshot = {
+    ids: ['s-a', 's-b', 's-z1', 's-z2', 's-wait'],
+    byId: {
+      's-a': { updatedAt: 100 },
+      's-b': { updatedAt: 200 },
+      's-z1': { updatedAt: 300 },
+      's-z2': { updatedAt: 400 },
+      's-wait': { updatedAt: 50 },
+    },
+  };
+  const snoozed = new Map([['s-z2', 2000], ['s-z1', 1000]]);
+  const orders = module.tidyOrders(snapshot, {
+    waiting: new Set(['s-wait']),
+    snoozed,
+    workspaceOf: Object.fromEntries(snapshot.ids.map(id => [id, 'w1'])),
+  });
+  assert.deepEqual([...orders.w1], ['s-a', 's-b', 's-z1', 's-z2', 's-wait'],
+    '普通旧→新在前；压制段按解锁时间升序（s-z1 先解锁在前，不按活跃时间）；等待中沉底');
+
+  const flat = module.tidyOrdersFlat(snapshot, { waiting: new Set(['s-wait']), snoozed });
+  assert.deepEqual([...flat], ['s-a', 's-b', 's-z1', 's-z2', 's-wait'], 'flat 同款规则');
+
+  // 解锁后（不再在 snoozes 里）回到普通段，按活跃时间排
+  const ordersBack = module.tidyOrders(snapshot, {
+    waiting: new Set(['s-wait']),
+    snoozed: new Map(),
+    workspaceOf: Object.fromEntries(snapshot.ids.map(id => [id, 'w1'])),
+  });
+  assert.deepEqual([...ordersBack.w1], ['s-a', 's-b', 's-z1', 's-z2', 's-wait'], '解锁后回普通段（等待中仍沉底）');
+});
