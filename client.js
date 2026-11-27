@@ -175,7 +175,7 @@ window.__ModuleLoader__.load({
 .yxsl-settings{max-width:760px;font-size:13px;line-height:1.5}.yxsl-lead{display:flex;flex-direction:column;gap:4px;margin:0 0 4px}.yxsl-actions{display:flex;padding-top:12px}.yxsl-card{padding:4px 0 0}.yxsl-field{display:flex;flex-direction:column;gap:6px;padding:12px 0;border-bottom:0.5px solid var(--dsw-alias-border-l2,#8883)}.yxsl-fieldhead{display:flex;align-items:center;gap:8px}.yxsl-label{flex:1;min-width:0;font-size:13px;font-weight:500;line-height:1.5}.yxsl-tagrow{display:flex;align-items:center;gap:8px;padding:10px 0;border-bottom:0.5px solid var(--dsw-alias-border-l2,#8882)}.yxsl-tagrow:last-child{border-bottom:0}.yxsl-order{display:inline-flex}.yxsl-order button{width:24px;height:24px;padding:0}.yxsl button.yxsl-count,.yxsl span.yxsl-count{border:0;background:none;padding:0;font-size:12px;line-height:1.5;font-weight:400;color:var(--dsw-alias-label-tertiary,#888);opacity:1;text-align:left}.yxsl button.yxsl-unlink{width:22px;height:22px;padding:0;display:inline-flex;align-items:center;justify-content:center;line-height:0;flex:none;color:var(--dsw-alias-label-tertiary,#888)}.yxsl-sessions{display:flex;flex-direction:column;padding:2px 0 8px}.yxsl-session{display:flex;align-items:center;gap:8px;min-width:0;padding:6px 0}.yxsl-session b{font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.yxsl-mark{flex:none;border-radius:4px;padding:0 5px;font-size:11px;line-height:18px;color:var(--dsw-alias-label-secondary,#666);background:var(--dsw-alias-bg-layer-4,#8881)}
 .yxsl-backdrop{position:fixed;inset:0;z-index:2200;background:#0004;display:grid;place-items:center;padding:20px}.yxsl-dialog{background:var(--dsw-specific-menu,#fff);color:var(--dsw-alias-label-primary,#222);border:1px solid var(--dsw-alias-border-l1,#8884);border-radius:16px;padding:22px;width:min(440px,100%);max-height:85vh;overflow:auto;box-shadow:0 20px 80px #0004;font-size:13px;line-height:1.5}.yxsl-dialog h2{font-size:15px;font-weight:600;margin:0}.yxsl-error{color:var(--dsw-alias-label-error,#e44848);font-size:12px;line-height:1.5;white-space:pre-wrap}.yxsl-danger{color:var(--dsw-alias-label-error,#e44848)!important}
 .yxsl-filter{padding:0;font-size:13px;line-height:20px;font-weight:400;color:var(--dsw-alias-label-primary)}.yxsl-filter:before{content:'';display:block;height:.5px;margin:3px 8px;background:var(--dsw-alias-border-l2,#8883)}.yxsl-filterlabel,.yxsl-filterhint{padding:3px 8px;font-size:11px;line-height:15px;font-weight:400;color:var(--dsw-alias-label-tertiary,#888)}.yxsl-filterhint{margin:0}.yxsl-filterlist{max-height:210px;overflow:auto;display:flex;flex-direction:column}.yxsl-filteritem{border:0;background:transparent;text-align:left;display:flex;align-items:center;gap:6px;width:100%;min-height:30px;padding:4px 8px;border-radius:var(--dsw-radius-md,8px);font-size:13px;line-height:20px;font-weight:400}.yxsl-filteritem:hover,.yxsl-filteritem:focus-visible{background:var(--dsw-alias-interactive-bg-hover,#8882);outline:none}.yxsl-filtericon,.yxsl-filtercheck{display:inline-flex;flex:none;width:14px;height:14px;align-items:center;justify-content:center}.yxsl-filtercheck{margin-inline-start:auto}.yxsl-filter select{height:30px;font-size:13px;line-height:20px}
-.yxsl-marks{display:inline-flex;gap:3px;align-items:center;flex:none}.yxsl-snooze{margin-left:6px;font-size:11px;line-height:16px;color:var(--dsw-alias-label-tertiary,#8e8e93);white-space:nowrap}.yxsl-title-color{color:var(--yxsl-color)!important}
+.yxsl-marks{display:inline-flex;gap:3px;align-items:center;flex:none}.yxsl-snooze{flex:none;font-size:10px;line-height:16px;color:var(--dsw-alias-label-tertiary,#8e8e93);white-space:nowrap}.yxsl-released{display:inline-flex;margin-left:4px;color:#FBBF24;vertical-align:middle}[data-row-key^="session:"]:has([data-yxsl-snooze]) [class*="timestamp"]{display:none}.yxsl-title-color{color:var(--yxsl-color)!important}
 .yxsl-row-action{flex:none;display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;margin:-4px;border:0;border-radius:var(--dsw-radius-xs);padding:0;background:transparent;cursor:pointer;color:var(--dsw-alias-label-tertiary)}.yxsl-row-action:focus-visible{outline-offset:-2px}@media (hover:hover){.yxsl-row-action:hover{color:var(--dsw-alias-label-primary)}}
 .yxsl-empty{padding:18px 0;text-align:center;color:var(--dsw-alias-label-tertiary,#888)}
 .yxsl-shell{display:flex;align-items:stretch;flex:1 1 auto;width:100%;height:100%;min-width:0;min-height:0}
@@ -490,19 +490,26 @@ window.__ModuleLoader__.load({
                 '新建标签')));
         }
         function Marks({ sessionId }) {
-          const state = useSource(data);
+          const state = useSource(data), catalog = useSource(sessions);
           const ids = new Set(idsFor(state, sessionId));
           const tags = state.tags.filter(tag => ids.has(tag.id));
           const shown = state.appearance === 'marks' ? tags : tags.slice(1);
+          // 被压制（snooze）的会话：行上的相对时间换成括号里的解锁时间（官方的时间元素由样式藏起来），到点自动恢复。
           const until = Number(state.snoozes?.[sessionId]);
           const held = until > Date.now();
-          if (!shown.length && !held) return null;
+          // 刚解除压制、用户还没回话：时间后面挂一个小图标；上次发言时间晚于解除时刻就消失。
+          const since = Number(state.released?.[sessionId]);
+          const updatedAt = Number(catalog.items?.find(item => item.sessionId === sessionId)?.updatedAt || 0);
+          const justReleased = !held && since > 0 && updatedAt <= since;
+          if (!shown.length && !held && !justReleased) return null;
           const label = shown.map(tag => tag.name).join('、');
           return h(React.Fragment, {},
             shown.length > 0 && h('span', { className: 'yxsl-marks', title: label, 'aria-label': `标签：${label}` },
               ...shown.map(tag => h(TagIcon, { key: tag.id, size: 12, color: tone(tag.color), filled: true }))),
-            // 被压制（snooze）的会话：行尾写解封时间，到点自动消失。
-            held && h('span', { className: 'yxsl-snooze', 'data-yxsl-snooze': sessionId, title: '已压制，到点自动解除；在这个会话里说话也会立刻解除' }, unlockLabel(until)));
+            held && h('span', { className: 'yxsl-snooze', 'data-yxsl-snooze': sessionId, title: '已压制，到点自动解除；在这个会话里说话也会立刻解除' }, unlockLabel(until)),
+            justReleased && h('span', { className: 'yxsl-released', 'data-yxsl-released': sessionId, title: '刚解除压制，还没有你的反馈', 'aria-label': '刚解除压制，还没有你的反馈' },
+              h('svg', { width: 12, height: 12, viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor', strokeWidth: 1.7, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': 'true' },
+                h('path', { d: 'M3.2 8a5 5 0 1 0 1.7-3.8' }), h('path', { d: 'M3 3.4v3.3h3.3' }))));
         }
         function TagButton({ sessionId, displayTitle }) {
           const active = useSource(ctx.contextMenus.active);
