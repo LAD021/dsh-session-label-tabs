@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { rankSessions, activeSnoozes, nextUnlock, unlockLabel } from '../lib/rank.js';
+import { rankSessions, rankPinned, activeSnoozes, nextUnlock, unlockLabel } from '../lib/rank.js';
 
 const item = (sessionId, updatedAt, blank = false) => ({ sessionId, updatedAt, blank });
 const NOW = 1_000_000;
@@ -70,4 +70,12 @@ test('客户端内联的排序模块与 lib/rank.js 一致（改了 lib/rank.js 
   assert.ok(inlined, 'client.js 里没有 RANK_MODULE 标记区');
   const expected = source.trimEnd().replace(/^export (function|const) /gm, '$1 ').split('\n').map(line => (line ? `    ${line}` : line)).join('\n');
   assert.equal(inlined[1], expected);
+});
+
+test('rankPinned：置顶块按同一套规则排（没在跑的旧→新 → 正在跑 → 被压制 → 等待中）；不在可见名单里的置顶排最后', () => {
+  const items = [item('fresh', 900), item('old', 100), item('spin', 700), item('hold', 500), item('wait', 50), item('mid', 300)];
+  // 宿主当前的置顶顺序（最近置顶在前）；ghost 不在可见名单里
+  const pinned = ['spin', 'wait', 'hold', 'fresh', 'ghost', 'old', 'mid'];
+  const out = rankPinned({ items, pinned, waiting: new Set(['wait']), snoozes: { hold: NOW + 5000 }, goals: { spin: 'active' }, now: NOW });
+  assert.deepEqual(out, ['old', 'mid', 'fresh', 'spin', 'hold', 'wait', 'ghost']);
 });

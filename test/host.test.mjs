@@ -69,23 +69,22 @@ async function start() {
   };
 }
 
-test('快照：没打标签的会话也在 items 里；置顶块需要重排时给出 pinsNeedSettle', async t => {
+test('快照：没打标签的会话也在 items 里', async t => {
   const host = await start(); t.after(() => host.stop());
   const tag = (await host.api({ op: 'create', name: '等待中', color: '#E5CECD' })).tags.find(item => item.name === '等待中');
   await host.api({ op: 'assign', id: tag.id, sessionId: A, enabled: true });
   const state = await host.api();
   // B 没有任何标签记录，也要带上明细（排序要覆盖它）
   assert.deepEqual(state.sessions.items.map(item => item.sessionId).sort(), [A, B].sort());
-  // 置顶顺序 [A(等待中), B]：等待中排在普通置顶前面 → 需要重排
-  assert.equal(state.sessions.pinsNeedSettle, true);
 });
 
 test('到期清扫：到期的压制在出快照时搬进 released', async t => {
   const host = await start(); t.after(() => host.stop());
-  const until = Date.now() + 120;
+  // 余量留足：多个测试文件并行时机器会慢，120ms 会在第一次查询返回前就过期
+  const until = Date.now() + 1500;
   await host.api({ op: 'snooze', sessionId: B, until });
   assert.equal((await host.api()).snoozes[B], until);
-  await sleep(260);
+  await sleep(Math.max(0, until - Date.now()) + 200);
   const state = await host.api();
   assert.equal(state.snoozes[B], undefined);
   assert.equal(state.released[B], until);
@@ -103,18 +102,18 @@ test('一对话就解除：真实发言解除且不记 released；系统注入�
   assert.equal(state.released[B], undefined, '人已经回话，不挂「刚解除」标记');
 });
 
-test('settlePins：把普通置顶从下往上重新置顶（等待中的留在末尾）；已合规时不再写', async t => {
+test('arrangePins：按给定顺序让宿主重新置顶；已是这个顺序不再写；order 非法报错', async t => {
   const host = await start(); t.after(() => host.stop());
-  const tag = (await host.api({ op: 'create', name: '等待中', color: '#E5CECD' })).tags.find(item => item.name === '等待中');
-  await host.api({ op: 'assign', id: tag.id, sessionId: A, enabled: true });
-  const first = await host.api({ op: 'settlePins' });
+  // 宿主当前置顶 [A, B]，想要 [B, A]：只需把 B 重新置顶（新置顶排最前）
+  const first = await host.api({ op: 'arrangePins', order: [B, A] });
   assert.equal(first.ok, true);
-  // 置顶 [A(等待中), B]：只需把 B 重新置顶（新置顶排最前），A 就落到末尾
   assert.deepEqual(host.services.workspaceController.calls, ['unpin:' + B, 'pin:' + B]);
   // 模拟宿主的注册表已经更新为新顺序
   host.services.workspaceRegistry.pinnedSessionIds = [B, A];
-  await host.api({ op: 'settlePins' });
+  await host.api({ op: 'arrangePins', order: [B, A] });
   assert.deepEqual(host.services.workspaceController.calls, ['unpin:' + B, 'pin:' + B], '已合规不再写');
+  const bad = await host.api({ op: 'arrangePins', order: 'nope' });
+  assert.match(bad.error, /order/);
 });
 
 test('鉴权：不带本地令牌的请求被拒', async t => {

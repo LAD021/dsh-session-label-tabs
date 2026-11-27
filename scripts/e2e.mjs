@@ -8,7 +8,7 @@
 //   PLAYWRIGHT_CORE   playwright-core 包目录，默认 ~/.dsh/mcp/node_modules/playwright-core；浏览器用系统 Edge
 // 注意:
 //   - 会真实改动标签库：两个普通会话被短暂压制（线上窗口里能看到），结束后清除它们的「刚解除」标记。
-//   - 第二个宿主不要执行会写 workspace.json 的操作：settlePins 的请求在浏览器层拦截应答，不让影子宿主真写。
+//   - 第二个宿主不要执行会写 workspace.json 的操作：arrangePins（重排置顶）的请求在浏览器层拦截应答，不让影子宿主真写。
 //   - 影子 profile 名 e2e-shadow，脚本结束时删除。
 import { spawn, spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
@@ -71,13 +71,14 @@ async function scenario(browser, url) {
   await context.addInitScript(() => { try { localStorage.setItem('youxia-session-labels:tidy', '1'); } catch {} });
   const page = await context.newPage();
   const posted = [];
-  let forceSettle = true;        // 线上的置顶顺序多半已合规；前半段把它改写成「需要」，确定性地验客户端只请求一次
+  let forceSettle = true;        // 线上的置顶顺序多半已合规；前半段把快照里的置顶顺序倒过来，确定性地验客户端只请求一次
+  const arrange = [];
   await page.route('**/youxia-session-labels/api', async route => {
     const req = route.request();
     if (req.method() === 'GET' && forceSettle) {
       const res = await route.fetch();
       const json = await res.json();
-      if (json.sessions) json.sessions.pinsNeedSettle = true;
+      if (json.sessions) json.sessions.pinned = [...(json.sessions.pinned || [])].reverse();
       await route.fulfill({ response: res, json });
       return;
     }
@@ -85,11 +86,13 @@ async function scenario(browser, url) {
       const body = JSON.parse(req.postData() || '{}');
       posted.push(body.op);
       // 不让影子宿主真去改置顶顺序（会和线上宿主互相覆盖）
-      if (body.op === 'settlePins') { await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true }) }); return; }
+      if (body.op === 'arrangePins') { arrange.push(body); await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true }) }); return; }
     }
     await route.continue();
   });
   page.on('pageerror', error => console.log('PAGE-ERR', String(error).slice(0, 160)));
+  // React 渲染报错会被错误边界接住、不冒泡成 pageerror，只打在控制台：必须一并抓，否则侧栏空了也看不到原因。
+  page.on('console', message => { if (message.type() === 'error') console.log('CONSOLE-ERR', message.text().slice(0, 400)); });
   await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 60000 });
   await page.waitForSelector('[data-row-key^="session:"]', { timeout: 120000 });
   // 新浏览器默认按工作区分组：切到单列表
@@ -144,8 +147,10 @@ async function scenario(browser, url) {
   let s = await snap();
   check('智能排序：置顶 → 没在跑的（旧→新）→ 正在跑 → 压制 → 等待中', !diff(s), diff(s) || `非置顶 ${s.o.expected.length} 行与裁判公式一致`);
   await sleep(8000);
-  const settlePosts = posted.filter(op => op === 'settlePins').length;
-  check('置顶区的「等待中」沉到置顶块末尾：需要时只请求一次 settlePins', settlePosts === 1, `请求 ${settlePosts} 次（宿主响应里的 pinsNeedSettle 被改写成需要）`);
+  const sameIds = list => [...list].sort().join('|');
+  check('置顶块也按规则排：现状不对时只请求一次 arrangePins，给出的顺序是同一组置顶会话',
+    arrange.length === 1 && sameIds(arrange[0].order || []) === sameIds(s.state.sessions.pinned),
+    `请求 ${arrange.length} 次（快照里的置顶顺序被倒过来）`);
   forceSettle = false;
 
   // 两个测试对象：普通段里最旧的，和中间的一个（目标在跑的会排在段尾，不选）

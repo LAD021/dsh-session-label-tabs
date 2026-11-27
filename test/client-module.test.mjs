@@ -94,4 +94,5 @@ test('客户端导出的排序模块能跑（内联自 lib/rank.js，行为测�
   assert.deepEqual([...module.rankSessions({ items: [{ sessionId: 'old', updatedAt: 1 }, { sessionId: 'new', updatedAt: 9 }, { sessionId: 'held', updatedAt: 5 }],
     snoozes: { held: Date.now() + 60000 }, now: Date.now() })], ['old', 'new', 'held']);
   assert.equal(typeof module.unlockLabel, 'function');
+  assert.equal(typeof module.rankPinned, 'function');
 });

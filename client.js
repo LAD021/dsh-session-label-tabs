@@ -44,13 +44,12 @@ window.__ModuleLoader__.load({
     //
     // 智能排序（用户 2026-11-27：「一旦一个东西在运行，它就应该往下排，没有运行的还在上面」；
     // 「如果目标停下来，他的排序还是按照他侧边写的上次 touch 时间」）：
-    //   置顶块（宿主自己排；带「等待中」的置顶由 settlePins 沉到置顶块末尾）
+    //   置顶块（同一套规则，见 rankPinned；由宿主重新置顶来落实）
     //   → 没在跑的（目标停了、受阻了、在等你回答，都不另算，一律按越久没动越靠上）
-    //   → 正在跑（目标在转圈，或回合进行中——不用盯着，沉到普通段末尾）
+    //   → 正在跑（目标在转圈，或回合进行中——不用盯着，沉到末尾）
     //   → 被压制（先解锁的在前）
     //   → 等待中
     // 每一段内部都按「越久没动越靠上」排。到点的压制不算压制，会话立刻回到它该在的段。
-    // 按工作区分组时，每个工作区各自排各自的。
 
     /** 还没到期的压制：会话 id → 解锁毫秒时间戳。 */
     function activeSnoozes(snoozes, now = Date.now()) {
@@ -88,9 +87,49 @@ window.__ModuleLoader__.load({
     }
 
     /**
-     * 排会话。每次都用当前的 now 现算，不存结果。
+     * 一批会话的顺序，置顶块和其余会话共用这一份：
+     *   没在跑的（越久没动越靠上）→ 正在跑 → 被压制（先解锁的在前）→ 等待中（越久没动越靠上）
+     * 空白会话不参与。
+     */
+    function orderOf(items, { waiting, snoozes, goals, live, now }) {
+      const held = activeSnoozes(snoozes, now);
+      const stale = (left, right) => left.at - right.at || (left.id < right.id ? -1 : 1);
+      const out = { idle: [], running: [], held: [], waiting: [] };
+      for (const item of items) {
+        if (item.blank) continue;
+        const id = item.sessionId;
+        const entry = { id, at: Number(item.updatedAt) || 0 };
+        if (waiting.has(id)) out.waiting.push(entry);
+        else if (held.has(id)) out.held.push({ ...entry, until: held.get(id) });
+        else if (isRunning(id, goals, live)) out.running.push(entry);
+        else out.idle.push(entry);
+      }
+      const ids = list => list.sort(stale).map(item => item.id);
+      return [
+        ...ids(out.idle),
+        ...ids(out.running),
+        ...out.held.sort((left, right) => left.until - right.until || stale(left, right)).map(item => item.id),
+        ...ids(out.waiting),
+      ];
+    }
+
+    /**
+     * 置顶块的顺序：置顶的会话按同一套规则排。不在可见名单里的置顶（比如空会话）保持原相对顺序排在最后。
+     * @param items   侧栏可见的会话
+     * @param pinned  宿主当前的置顶顺序（前 → 后）
+     * @returns 想要的置顶顺序（前 → 后），与 pinned 是同一组 id
+     */
+    function rankPinned({ items, pinned = [], waiting = new Set(), snoozes = {}, goals = {}, live, now = Date.now() }) {
+      const set = new Set(pinned);
+      const ordered = orderOf(items.filter(item => set.has(item.sessionId)), { waiting, snoozes, goals, live, now });
+      const placed = new Set(ordered);
+      return [...ordered, ...pinned.filter(id => !placed.has(id))];
+    }
+
+    /**
+     * 排非置顶的会话。每次都用当前的 now 现算，不存结果。
      * @param items      [{ sessionId, updatedAt, blank }]，侧栏可见的会话
-     * @param pinned     置顶的会话 id（置顶块由宿主排，这里跳过）
+     * @param pinned     置顶的会话 id（置顶块见 rankPinned，这里跳过）
      * @param waiting    带「等待中」标签的会话 id 集合
      * @param snoozes    { 会话 id: 解锁毫秒时间戳 }，原样传入，到期的这里会滤掉
      * @param goals      { 会话 id: 目标状态 }，来自宿主快照
@@ -100,30 +139,17 @@ window.__ModuleLoader__.load({
      */
     function rankSessions({ items, pinned = [], waiting = new Set(), snoozes = {}, goals = {}, live, now = Date.now(), byWorkspace }) {
       const pinnedIds = new Set(pinned);
-      const held = activeSnoozes(snoozes, now);
-      const stale = (left, right) => left.at - right.at || (left.id < right.id ? -1 : 1);
-      const buckets = new Map();
-      for (const item of items) {
-        const id = item.sessionId;
-        if (item.blank || pinnedIds.has(id)) continue;
-        const key = byWorkspace ? byWorkspace[id] : '';
-        if (typeof key !== 'string' || (byWorkspace && key === '')) continue;
-        if (!buckets.has(key)) buckets.set(key, { live: [], held: [], waiting: [] });
-        const bucket = buckets.get(key);
-        const entry = { id, at: Number(item.updatedAt) || 0 };
-        if (waiting.has(id)) bucket.waiting.push(entry);
-        else if (held.has(id)) bucket.held.push({ ...entry, until: held.get(id) });
-        else bucket.live.push({ ...entry, rank: isRunning(id, goals, live) ? 2 : 1 });
+      const rest = items.filter(item => !pinnedIds.has(item.sessionId));
+      const rule = { waiting, snoozes, goals, live, now };
+      if (!byWorkspace) return orderOf(rest, rule);
+      const groups = new Map();
+      for (const item of rest) {
+        const key = byWorkspace[item.sessionId];
+        if (typeof key !== 'string' || key === '') continue;
+        if (!groups.has(key)) groups.set(key, []);
+        groups.get(key).push(item);
       }
-      const ordered = {};
-      for (const [key, bucket] of buckets) {
-        ordered[key] = [
-          ...bucket.live.sort((left, right) => left.rank - right.rank || stale(left, right)),
-          ...bucket.held.sort((left, right) => left.until - right.until || stale(left, right)),
-          ...bucket.waiting.sort(stale),
-        ].map(entry => entry.id);
-      }
-      return byWorkspace ? ordered : (ordered[''] || []);
+      return Object.fromEntries([...groups].map(([key, group]) => [key, orderOf(group, rule)]));
     }
     /* RANK_MODULE_END */
     // 智能排序写进官方视图存储的自定义排序值：非「最近更新」即走手动账本，
@@ -199,7 +225,7 @@ window.__ModuleLoader__.load({
 `;
     return {
       // Exposed pure helpers permit regression tests without a browser or private APIs.
-      matches, filterSnapshot, protectOrder, filterSearch, sessionRows, followTarget, freshSessions, rankSessions, activeSnoozes, nextUnlock, unlockParts, unlockLabel,
+      matches, filterSnapshot, protectOrder, filterSearch, sessionRows, followTarget, freshSessions, rankSessions, rankPinned, activeSnoozes, nextUnlock, unlockParts, unlockLabel,
       inject: ['slots', 'contextMenus', 'uiWorkspace'],
       apply(ctx) {
         let alive = true, reading, requestSerial = 0, timer;
@@ -212,7 +238,7 @@ window.__ModuleLoader__.load({
         const hover = source(null);
         // 新会话自动沿用到当前标签：默认开，用户可在设置里关。
         const follow = source(true);
-        // 智能排序：置顶在前、普通按时间正序（久未动在前）、「等待中」沉底。默认关。
+        // 智能排序：置顶块和普通段用同一套规则（文件顶部内联的排序模块）。默认关。
         const tidy = source(false);
         const updateUI = patch => {
           const previous = ui.getSnapshot();
@@ -762,13 +788,14 @@ window.__ModuleLoader__.load({
                     return set;
                   }, [state.tags, state.assignments]);
                   const goals = state.goals || {};
-                  // 置顶块由宿主按「最近置顶在前」排，不读手动账本。带「等待中」的置顶要沉到置顶块末尾，
-                  // 只能请宿主重排（settlePins）。宿主在快照里算好 pinsNeedSettle；同一种置顶顺序只请求一次。
+                  // 置顶块也按同一套规则排（rankPinned）。置顶顺序由宿主按「最近置顶在前」存着，账本管不到，
+                  // 只能请宿主按想要的顺序重新置顶（arrangePins）。现状已是想要的顺序就不请求；同一种现状只请求一次。
                   const settledFor = React.useRef('');
+                  const desiredPins = rankPinned({ items: catalog.items, pinned: catalog.pinned || [], waiting, snoozes: state.snoozes, goals, live: rawSnapshot?.byId });
                   const pinKey = JSON.stringify(catalog.pinned || []);
-                  if (tidyOn && catalog.pinsNeedSettle && settledFor.current !== pinKey) {
+                  if (tidyOn && JSON.stringify(desiredPins) !== pinKey && settledFor.current !== pinKey) {
                     settledFor.current = pinKey;
-                    api({ op: 'settlePins' }).catch(() => { /* 重排失败：等置顶顺序变了再试 */ });
+                    api({ op: 'arrangePins', order: desiredPins }).catch(() => { /* 重排失败：等现状变了再试 */ });
                   }
                   const prevSort = React.useRef(null);
                   const prevAccount = React.useRef(null);
