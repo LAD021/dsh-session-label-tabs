@@ -235,17 +235,20 @@ window.__ModuleLoader__.load({
 .yxsl-row-action{flex:none;display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;margin:-4px;border:0;border-radius:var(--dsw-radius-xs);padding:0;background:transparent;cursor:pointer;color:var(--dsw-alias-label-tertiary)}.yxsl-row-action:focus-visible{outline-offset:-2px}@media (hover:hover){.yxsl-row-action:hover{color:var(--dsw-alias-label-primary)}}
 .yxsl-empty{padding:18px 0;text-align:center;color:var(--dsw-alias-label-tertiary,#888)}
 .yxsl-shell{display:flex;align-items:stretch;flex:1 1 auto;width:100%;height:100%;min-width:0;min-height:0}
-.yxsl-rail{position:relative;flex:0 0 26px;width:26px;display:flex;align-items:stretch;background:transparent;z-index:6;transition:flex-basis .12s ease,width .12s ease}
-.yxsl-rail:hover{flex:0 0 150px;width:150px}
-.yxsl-railscroll{flex:0 0 26px;width:26px;display:flex;flex-direction:column;gap:2px;padding:6px 2px;overflow-y:auto;overflow-x:hidden;align-items:center;scrollbar-width:none}
+.yxsl-rail{position:relative;flex:0 0 48px;width:48px;display:flex;align-items:stretch;background:transparent;z-index:6;transition:flex-basis .12s ease,width .12s ease}
+.yxsl-rail:hover,.yxsl-rail:focus-within{flex:0 0 192px;width:192px}
+.yxsl-railscroll{flex:0 0 48px;width:48px;display:flex;flex-direction:column;gap:2px;padding:6px 2px;overflow-y:auto;overflow-x:hidden;align-items:center;scrollbar-width:none}
 .yxsl-railscroll::-webkit-scrollbar{width:0;height:0}
-.yxsl-railitem{display:flex;align-items:center;justify-content:center;width:22px;height:24px;padding:0;border:0;border-radius:6px;background:transparent;color:inherit;flex:none;box-sizing:border-box}
+.yxsl-railitem{display:flex;align-items:center;justify-content:flex-start;gap:4px;width:44px;height:24px;padding:0 4px;border:0;border-radius:6px;background:transparent;color:inherit;flex:none;box-sizing:border-box}
+.yxsl-activity{display:block;flex:none;width:16px;height:3px;overflow:hidden;border-radius:1px;background:color-mix(in srgb,currentColor 20%,transparent)}
+.yxsl-activity>span{display:block;height:100%;background:color-mix(in srgb,var(--activity-color) 75%,var(--dsw-alias-label-primary,CanvasText))}
+.yxsl-railflyitem .yxsl-activity{width:24px}
 .yxsl-railitem:hover{background:color-mix(in srgb,currentColor 10%,transparent)}
 .yxsl-railitem.is-on{background:color-mix(in srgb,var(--tag,currentColor) 20%,transparent);box-shadow:inset 2px 0 0 var(--tag,currentColor)}
 .yxsl-railicon{font-size:13px;line-height:1;width:16px;text-align:center;overflow:hidden}
 .yxsl-raildot{width:10px;height:10px;border-radius:50%;background:var(--tag,currentColor);box-shadow:inset 0 0 0 1px #0002}
-.yxsl-railflyout{flex:0 0 124px;width:124px;display:none;flex-direction:column;gap:2px;padding:6px 4px 6px 2px;overflow-y:auto;overflow-x:hidden;max-height:100%}
-.yxsl-rail:hover .yxsl-railflyout{display:flex}
+.yxsl-railflyout{flex:0 0 144px;width:144px;display:none;flex-direction:column;gap:2px;padding:6px 4px 6px 2px;overflow-y:auto;overflow-x:hidden;max-height:100%}
+.yxsl-rail:hover .yxsl-railflyout,.yxsl-rail:focus-within .yxsl-railflyout{display:flex}
 .yxsl-railflyitem{display:flex;align-items:center;gap:8px;height:24px;padding:0 6px;border:0;border-radius:6px;background:transparent;color:inherit;font:inherit;font-size:12px;white-space:nowrap;text-align:left;width:100%;flex:none;cursor:pointer;box-sizing:border-box}
 .yxsl-railflyitem:hover{background:color-mix(in srgb,currentColor 8%,transparent)}
 .yxsl-railflyitem.is-on{background:color-mix(in srgb,var(--tag,currentColor) 16%,transparent)}
@@ -709,9 +712,8 @@ window.__ModuleLoader__.load({
                 // 收起时只有彩色圆点（46px），鼠标移上去展开成 172px 显示名字。
                 // 贴左边缘的一列图标 + 悬停弹出的名字浮层：
                 // 鼠标划到哪个名字，会话列表就临时切到那个标签；点一下才定下来。
-                function TagRail() {
+                function TagRail({ live }) {
                   const state = useSource(data), f = useSource(filter), catalog = useSource(sessions);
-                  const archived = React.useMemo(() => new Set(catalog.archived || []), [catalog.archived]);
                   const allOn = !f.untagged && f.ids.length === 0;
                   const oneOn = id => !f.untagged && f.ids.length === 1 && f.ids[0] === id;
                   const previewOf = key => key === '__all'
@@ -723,25 +725,45 @@ window.__ModuleLoader__.load({
                   const visible = React.useMemo(() => new Set(catalog.visible || []), [catalog.visible]);
                   const counts = React.useMemo(() => {
                     const map = new Map();
-                    let tagged = 0;
-                    for (const [sessionId, ids] of Object.entries(state.assignments || {})) {
-                      if (!visible.has(sessionId) || !ids.length) continue;
-                      tagged++;
-                      for (const id of ids) map.set(id, (map.get(id) || 0) + 1);
+                    const add = (key, running) => {
+                      if (!map.has(key)) map.set(key, { total: 0, running: 0 });
+                      const count = map.get(key);
+                      count.total++;
+                      if (running) count.running++;
+                    };
+                    for (const id of visible) {
+                      const running = live?.[id]?.running === true;
+                      add('__all', running);
+                      const tags = idsFor(state, id);
+                      if (!tags.length) add('__untagged', running);
+                      else for (const tag of new Set(tags)) add(tag, running);
                     }
-                    const total = Number(catalog.total || 0);
-                    map.set('__all', total);
-                    map.set('__untagged', Math.max(0, total - tagged));
                     return map;
-                  }, [state.assignments, visible, catalog.total]);
+                  }, [state.assignments, visible, live]);
+                  const activityFor = key => {
+                    const { total = 0, running = 0 } = counts.get(key) || {};
+                    const percent = total ? 100 * running / total : 0;
+                    const summary = total ? '正在运行 ' + running + '/' + total + '（' + Math.round(percent) + '%）' : '暂无会话';
+                    return { percent, summary };
+                  };
+                  const activity = entry => {
+                    const { percent, summary } = activityFor(entry.key);
+                    return h('span', { className: 'yxsl-activity', title: summary, style: { '--activity-color': entry.activityColor || '#38BDF8' } },
+                      h('span', { style: { width: percent + '%' }, 'aria-hidden': true }));
+                  };
                   const entries = [
                     { key: '__all', name: '全部', tint: 'var(--dsw-alias-label-primary,currentColor)', icon: '🗂', active: allOn },
-                    { key: '__untagged', name: '未打标', tint: 'var(--dsw-alias-label-tertiary,#888)', icon: '○', active: f.untagged === true },
+                    { key: '__untagged', name: '未打标', tint: 'var(--dsw-alias-label-tertiary,#888)', icon: '○', activityColor: '#94A3B8', active: f.untagged === true },
                   ];
                   const sidebarTags = state.tags.filter(showInSidebar);
+                  const activityColors = ['#4ADE80', '#2DD4BF', '#A78BFA', '#FBBF24', '#60A5FA', '#FB923C', '#F472B6'];
+                  let plainIndex = 0;
                   for (const tag of [...sidebarTags.filter(showColor), ...sidebarTags.filter(tag => !showColor(tag))]) {
-                    entries.push({ key: tag.id, name: tag.name, tint: tagTone(tag), icon: tag.icon || '', plain: !showColor(tag), active: oneOn(tag.id) });
+                    const plain = !showColor(tag);
+                    const activityColor = plain ? activityColors[plainIndex++ % activityColors.length] : tone(tag.color);
+                    entries.push({ key: tag.id, name: tag.name, tint: tagTone(tag), activityColor, icon: tag.icon || '', plain, active: oneOn(tag.id) });
                   }
+                  const accessibleName = entry => entry.name + '，' + activityFor(entry.key).summary;
                   const glyph = entry => entry.icon
                     ? h('span', { className: 'yxsl-railicon', style: { color: entry.tint, filter: entry.plain ? 'grayscale(1)' : undefined } }, entry.icon)
                     : h('span', { className: 'yxsl-raildot', style: { '--tag': entry.tint } });
@@ -751,19 +773,20 @@ window.__ModuleLoader__.load({
                       : previewOf(entry.key));
                   };
                   const railRows = entries.map(entry => h('button', {
-                    key: 'r:' + entry.key, type: 'button', title: entry.name, 'aria-pressed': entry.active,
+                    key: 'r:' + entry.key, type: 'button', title: entry.name, 'aria-label': accessibleName(entry), 'aria-pressed': entry.active,
                     className: 'yxsl-railitem' + (entry.active ? ' is-on' : ''), style: { '--tag': entry.tint },
                     onMouseEnter: () => hover.set(previewOf(entry.key)),
                     onClick: () => { hover.set(null); commit(entry); },
-                  }, glyph(entry)));
+                  }, glyph(entry), activity(entry)));
                   const flyRows = entries.map(entry => h('button', {
-                    key: 'f:' + entry.key, type: 'button', 'aria-pressed': entry.active,
+                    key: 'f:' + entry.key, type: 'button', 'aria-label': accessibleName(entry), 'aria-pressed': entry.active,
                     className: 'yxsl-railflyitem' + (entry.active ? ' is-on' : ''), style: { '--tag': entry.tint },
                     onMouseEnter: () => hover.set(previewOf(entry.key)),
                     onClick: () => { hover.set(null); commit(entry); },
                   },
                   h('span', { className: 'yxsl-railflyname' }, entry.name),
-                  h('span', { className: 'yxsl-railcount', title: '未归档、有标题的会话数' }, String(counts.get(entry.key) || 0))));
+                  activity(entry),
+                  h('span', { className: 'yxsl-railcount', title: '未归档、有标题的会话数' }, String(counts.get(entry.key)?.total || 0))));
                   return h('nav', { className: 'yxsl yxsl-rail', 'aria-label': '标签页签', onMouseLeave: () => hover.set(null) },
                     h('div', { className: 'yxsl-railscroll' }, ...railRows),
                     h('div', { className: 'yxsl-railflyout', role: 'group', 'aria-label': '标签' }, ...flyRows));
@@ -927,7 +950,7 @@ window.__ModuleLoader__.load({
                   // Sidebar collapsed to rail (icon-only) or no width info: never restructure it.
                   if (props.wide === false) return tree;
                   return h('div', { className: 'yxsl-shell' },
-                    h(RailBoundary, {}, h(TagRail, { open: props.open })),
+                    h(RailBoundary, {}, h(TagRail, { live: rawSnapshot?.byId })),
                     h('div', { className: 'yxsl-shellbody' }, tree));
                 }
                 saved.set(entry, { Original, Browser });

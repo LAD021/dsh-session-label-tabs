@@ -128,7 +128,7 @@ test('悬停页签弹出所有标签名；划到某个标签，会话列表实�
   module.apply(ctx);
   await new Promise(resolve => setTimeout(resolve, 10));
 
-  const ALL = { ids: ['session-a', 'session-b'], byId: { 'session-a': {}, 'session-b': {} } };
+  const ALL = { ids: ['session-a', 'session-b'], byId: { 'session-a': { running: true }, 'session-b': { running: true } } };
   const props = {
     wide: true,
     useSessions: selector => selector(ALL),
@@ -160,6 +160,21 @@ test('悬停页签弹出所有标签名；划到某个标签，会话列表实�
     if (count) counts[label] = Array.isArray(count.children) ? count.children.flat().join('') : String(count.children);
   });
   assert.deepEqual(counts, { 全部: '2', 未打标: '1', 等待中: '1', 小任务: '1' }, '计数应当是未归档的会话数；未打标 = 总数 - 已打标');
+
+  // 已归档的 A 即使正在跑也不计；B 同时给两个标签各贡献一次。
+  const meters = buttons => buttons.map(button => {
+    const bar = button.children.find(child => child.className === 'yxsl-activity');
+    return [bar?.props.title, bar?.children[0]?.props.style.width];
+  });
+  assert.deepEqual(meters(railButtons), [
+    ['正在运行 1/2（50%）', '50%'], ['正在运行 0/1（0%）', '0%'],
+    ['正在运行 1/1（100%）', '100%'], ['正在运行 1/1（100%）', '100%'],
+  ]);
+  assert.deepEqual(meters(flyRows), meters(railButtons));
+  ALL.byId['session-b'].running = false;
+  const next = [];
+  walk(render(Browser(props)), node => { if (String(node.className || '').startsWith('yxsl-railitem')) next.push(node); });
+  assert.deepEqual(meters(next).map(([, width]) => width), ['0%', '0%', '0%', '0%']);
 
   // 未悬停时，原生列表拿到的是全部会话
   assert.deepEqual(passed.useSessions(v => v).ids, ['session-a', 'session-b']);

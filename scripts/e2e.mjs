@@ -155,6 +155,9 @@ async function tagScenario(browser, url) {
       await page.getByText('单列表').first().click();
     }
     await page.waitForFunction(() => JSON.parse(localStorage.getItem('dsh.workspace.view.v5') || '{}').orderBy === 'yxsl-smart-sort');
+    const track = tag.locator('.yxsl-activity');
+    const geometry = await track.evaluate(bar => ({ width: bar.offsetWidth, height: bar.offsetHeight, afterIcon: bar.offsetLeft >= bar.previousElementSibling.offsetLeft + bar.previousElementSibling.offsetWidth, ratio: parseFloat(bar.firstElementChild.style.width), summary: bar.title }));
+    check('运行占比条位于图标右侧并渲染为细直线', geometry.width === 16 && geometry.height === 3 && geometry.afterIcon && geometry.ratio >= 0 && geometry.ratio <= 100 && geometry.summary.startsWith('正在运行'), JSON.stringify(geometry));
     await tag.click();
     await page.waitForFunction(ids => {
       const shown = [...document.querySelectorAll('.yxsl-shellbody [data-row-key^="session:"]')].map(el => el.dataset.rowKey.slice(8));
