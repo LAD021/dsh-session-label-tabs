@@ -223,6 +223,14 @@ async function tagScenario(browser, url) {
     await button.click({ timeout: 5000 });
     await picker.waitFor({ timeout: 5000 });
     const item = name => picker.getByRole('menuitemcheckbox', { name, exact: true });
+    const icons = await picker.getByRole('menuitemcheckbox').evaluateAll(rows => rows.map(row => {
+      const slot = row.querySelector('.yxsl-filtericon');
+      return !!slot?.querySelector('svg, .yxsl-tag-glyph');
+    }));
+    const wrench = await item(plain.name).locator('.yxsl-tag-glyph').textContent();
+    const fallback = await item(hidden.name).locator('.yxsl-filtericon svg').count();
+    check('会话标签弹层每行都有图标，已有图标优先，不影响侧栏开关', icons.length > 0 && icons.every(Boolean) && wrench === plain.icon && fallback === 1,
+      icons.filter(Boolean).length + '/' + icons.length + ' 个标签行');
     const symbols = await Promise.all(pickerTags.map(async ([name, , , color]) => {
       const svg = await item(name).locator('.yxsl-filtericon svg').evaluate(el => ({
         shape: el.querySelector('path').getAttribute('d'), color: getComputedStyle(el).color,
