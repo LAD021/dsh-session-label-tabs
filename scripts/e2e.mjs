@@ -170,8 +170,13 @@ async function tagScenario(browser, url) {
     }
     await page.waitForFunction(() => JSON.parse(localStorage.getItem('dsh.workspace.view.v5') || '{}').orderBy === 'yxsl-smart-sort');
     const track = tag.locator('.yxsl-activity');
-    const geometry = await track.evaluate(bar => ({ width: bar.offsetWidth, height: bar.offsetHeight, afterIcon: bar.offsetLeft >= bar.previousElementSibling.offsetLeft + bar.previousElementSibling.offsetWidth, ratio: parseFloat(bar.firstElementChild.style.width), summary: bar.title }));
-    check('运行占比条位于图标右侧并渲染为细直线', geometry.width === 16 && geometry.height === 3 && geometry.afterIcon && geometry.ratio >= 0 && geometry.ratio <= 100 && geometry.summary.startsWith('正在运行'), JSON.stringify(geometry));
+    const geometry = await track.evaluate(bar => {
+      const button = bar.parentElement.getBoundingClientRect(), icon = bar.previousElementSibling.getBoundingClientRect(), strip = bar.getBoundingClientRect();
+      return { rail: bar.closest('.yxsl-railscroll').getBoundingClientRect().width, button: button.width, width: strip.width, height: strip.height,
+        centered: Math.abs((strip.left + strip.right - icon.left - icon.right) / 2) < 0.5, belowIcon: strip.top >= icon.bottom,
+        ratio: parseFloat(bar.firstElementChild.style.width), summary: bar.title };
+    });
+    check('标签栏保持原宽度和图标居中，只在图标下叠加细横条', geometry.rail === 26 && geometry.button === 22 && geometry.width === 12 && geometry.height === 2 && geometry.centered && geometry.belowIcon && geometry.ratio >= 0 && geometry.ratio <= 100 && geometry.summary.startsWith('正在运行'), JSON.stringify(geometry));
     // No real turns or approvals are started: exercise the CSS in the actual rail
     // with a local SVG fixture. The adapter test covers status-driven mounting.
     const glyph = tag.locator('.yxsl-railglyph');

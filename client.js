@@ -235,14 +235,13 @@ window.__ModuleLoader__.load({
 .yxsl-row-action{flex:none;display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;margin:-4px;border:0;border-radius:var(--dsw-radius-xs);padding:0;background:transparent;cursor:pointer;color:var(--dsw-alias-label-tertiary)}.yxsl-row-action:focus-visible{outline-offset:-2px}@media (hover:hover){.yxsl-row-action:hover{color:var(--dsw-alias-label-primary)}}
 .yxsl-empty{padding:18px 0;text-align:center;color:var(--dsw-alias-label-tertiary,#888)}
 .yxsl-shell{display:flex;align-items:stretch;flex:1 1 auto;width:100%;height:100%;min-width:0;min-height:0}
-.yxsl-rail{position:relative;flex:0 0 48px;width:48px;display:flex;align-items:stretch;background:transparent;z-index:6;transition:flex-basis .12s ease,width .12s ease}
-.yxsl-rail:hover,.yxsl-rail:focus-within{flex:0 0 192px;width:192px}
-.yxsl-railscroll{flex:0 0 48px;width:48px;display:flex;flex-direction:column;gap:2px;padding:6px 2px;overflow-y:auto;overflow-x:hidden;align-items:center;scrollbar-width:none}
+.yxsl-rail{position:relative;flex:0 0 26px;width:26px;display:flex;align-items:stretch;background:transparent;z-index:6;transition:flex-basis .12s ease,width .12s ease}
+.yxsl-rail:hover{flex:0 0 150px;width:150px}
+.yxsl-railscroll{flex:0 0 26px;width:26px;display:flex;flex-direction:column;gap:2px;padding:6px 2px;overflow-y:auto;overflow-x:hidden;align-items:center;scrollbar-width:none}
 .yxsl-railscroll::-webkit-scrollbar{width:0;height:0}
-.yxsl-railitem{display:flex;align-items:center;justify-content:flex-start;gap:4px;width:44px;height:24px;padding:0 4px;border:0;border-radius:6px;background:transparent;color:inherit;flex:none;box-sizing:border-box}
-.yxsl-activity{display:block;flex:none;width:16px;height:3px;overflow:hidden;border-radius:1px;background:color-mix(in srgb,currentColor 20%,transparent)}
+.yxsl-railitem{position:relative;display:flex;align-items:center;justify-content:center;width:22px;height:24px;padding:0;border:0;border-radius:6px;background:transparent;color:inherit;flex:none;box-sizing:border-box}
+.yxsl-activity{position:absolute;inset-inline-start:50%;bottom:0;transform:translateX(-50%);display:block;width:12px;height:2px;overflow:hidden;border-radius:1px;background:color-mix(in srgb,currentColor 20%,transparent)}
 .yxsl-activity>span{display:block;height:100%;background:color-mix(in srgb,var(--activity-color) 75%,var(--dsw-alias-label-primary,CanvasText))}
-.yxsl-railflyitem .yxsl-activity{width:24px}
 .yxsl-railitem:hover{background:color-mix(in srgb,currentColor 10%,transparent)}
 .yxsl-railitem.is-on{background:color-mix(in srgb,var(--tag,currentColor) 20%,transparent);box-shadow:inset 2px 0 0 var(--tag,currentColor)}
 .yxsl-railglyph{position:relative;display:grid;place-items:center;flex:none;width:16px;height:20px}
@@ -253,8 +252,8 @@ window.__ModuleLoader__.load({
 @media (prefers-reduced-motion: reduce){.yxsl-running-ring circle{animation:none}}
 .yxsl-railicon{font-size:13px;line-height:1;width:16px;text-align:center;overflow:hidden}
 .yxsl-raildot{width:10px;height:10px;border-radius:50%;background:var(--tag,currentColor);box-shadow:inset 0 0 0 1px #0002}
-.yxsl-railflyout{flex:0 0 144px;width:144px;display:none;flex-direction:column;gap:2px;padding:6px 4px 6px 2px;overflow-y:auto;overflow-x:hidden;max-height:100%}
-.yxsl-rail:hover .yxsl-railflyout,.yxsl-rail:focus-within .yxsl-railflyout{display:flex}
+.yxsl-railflyout{flex:0 0 124px;width:124px;display:none;flex-direction:column;gap:2px;padding:6px 4px 6px 2px;overflow-y:auto;overflow-x:hidden;max-height:100%}
+.yxsl-rail:hover .yxsl-railflyout{display:flex}
 .yxsl-railflyitem{display:flex;align-items:center;gap:8px;height:24px;padding:0 6px;border:0;border-radius:6px;background:transparent;color:inherit;font:inherit;font-size:12px;white-space:nowrap;text-align:left;width:100%;flex:none;cursor:pointer;box-sizing:border-box}
 .yxsl-railflyitem:hover{background:color-mix(in srgb,currentColor 8%,transparent)}
 .yxsl-railflyitem.is-on{background:color-mix(in srgb,var(--tag,currentColor) 16%,transparent)}
@@ -798,10 +797,10 @@ window.__ModuleLoader__.load({
                     const waiting = counts.get(entry.key)?.waiting || 0;
                     return entry.name + '，' + activityFor(entry.key).summary + (waiting ? '，等待你处理 ' + waiting + ' 条' : '');
                   };
-                  const glyph = (entry, iconOnly = false) => {
+                  const glyph = entry => {
                     const { running = 0, waiting = 0 } = counts.get(entry.key) || {};
                     return h('span', { className: 'yxsl-railglyph', 'aria-hidden': true, title: running || waiting ? accessibleName(entry) : undefined },
-                      !iconOnly ? null : entry.icon
+                      entry.icon
                         ? h('span', { className: 'yxsl-railicon', style: { color: entry.tint, filter: entry.plain ? 'grayscale(1)' : undefined } }, entry.icon)
                         : h('span', { className: 'yxsl-raildot', style: { '--tag': entry.tint } }),
                       running > 0 && h('svg', { className: 'yxsl-running-ring', width: 16, height: 20, viewBox: '0 0 16 20' },
@@ -819,7 +818,7 @@ window.__ModuleLoader__.load({
                     className: 'yxsl-railitem' + (entry.active ? ' is-on' : ''), style: { '--tag': entry.tint },
                     onMouseEnter: () => hover.set(previewOf(entry.key)),
                     onClick: () => { hover.set(null); commit(entry); },
-                  }, glyph(entry, true), activity(entry)));
+                  }, glyph(entry), activity(entry)));
                   const flyRows = entries.map(entry => h('button', {
                     key: 'f:' + entry.key, type: 'button', 'aria-label': accessibleName(entry), 'aria-pressed': entry.active,
                     className: 'yxsl-railflyitem' + (entry.active ? ' is-on' : ''), style: { '--tag': entry.tint },
@@ -827,7 +826,6 @@ window.__ModuleLoader__.load({
                     onClick: () => { hover.set(null); commit(entry); },
                   },
                   h('span', { className: 'yxsl-railflyname' }, entry.name),
-                  glyph(entry), activity(entry),
                   h('span', { className: 'yxsl-railcount', title: '未归档、有标题的会话数' }, String(counts.get(entry.key)?.total || 0))));
                   return h('nav', { className: 'yxsl yxsl-rail', 'aria-label': '标签页签', onMouseLeave: () => hover.set(null) },
                     h('div', { className: 'yxsl-railscroll' }, ...railRows),

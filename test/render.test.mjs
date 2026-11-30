@@ -175,7 +175,7 @@ test('悬停页签弹出所有标签名；划到某个标签，会话列表实�
     ['正在运行 1/2（50%）', '50%'], ['正在运行 0/1（0%）', '0%'],
     ['正在运行 1/1（100%）', '100%'], ['正在运行 1/1（100%）', '100%'],
   ]);
-  assert.deepEqual(meters(flyRows), meters(railButtons));
+  assert.ok(flyRows.every(row => !row.children.some(child => child.className === 'yxsl-activity')), '展开菜单保留原来的文字和数量布局');
   const indicators = button => {
     const modes = [];
     walk(button, node => {
