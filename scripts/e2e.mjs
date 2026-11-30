@@ -227,9 +227,9 @@ async function tagScenario(browser, url) {
         size: [el.getBoundingClientRect().width, el.getBoundingClientRect().height],
       }), undefined, { timeout: 5000 });
       const railGlyph = await page.locator('.yxsl-railitem[title="' + name + '"] .yxsl-railicon').textContent({ timeout: 5000 });
-      return { ...svg, matches: svg.color === color && svg.size.join() === '14,14' && railGlyph === original };
+      return { ...svg, matches: svg.color === color && svg.size.join() === '22,22' && railGlyph === original };
     }));
-    check('两对等尺寸彩色图标只在会话弹层显示，侧栏图标不变', symbols.every(item => item.matches) &&
+    check('会话弹层显示同形同尺寸的 22px 播放键与大脑，侧栏图标不变', symbols.every(item => item.matches) &&
       symbols[0].shape === symbols[1].shape && symbols[2].shape === symbols[3].shape && symbols[0].shape !== symbols[2].shape);
     await item(fixture.name).click({ timeout: 5000 });
     await picker.getByRole('menuitemcheckbox', { name: fixture.name, checked: true }).waitFor({ timeout: 5000 });
