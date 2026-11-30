@@ -245,6 +245,12 @@ window.__ModuleLoader__.load({
 .yxsl-railflyitem .yxsl-activity{width:24px}
 .yxsl-railitem:hover{background:color-mix(in srgb,currentColor 10%,transparent)}
 .yxsl-railitem.is-on{background:color-mix(in srgb,var(--tag,currentColor) 20%,transparent);box-shadow:inset 2px 0 0 var(--tag,currentColor)}
+.yxsl-railglyph{position:relative;display:grid;place-items:center;flex:none;width:16px;height:20px}
+.yxsl-running-ring{position:absolute;inset:0;pointer-events:none;color:#138982;color:light-dark(#087C80,#54D8D1)}
+.yxsl-running-ring circle{transform-origin:50% 50%;animation:yxsl-orbit 3.6s linear infinite}
+.yxsl-waiting-mark{position:absolute;top:0;right:-3px;pointer-events:none;color:#342200;background:#FBBF56;border-radius:2px}
+@keyframes yxsl-orbit{to{transform:rotate(360deg)}}
+@media (prefers-reduced-motion: reduce){.yxsl-running-ring circle{animation:none}}
 .yxsl-railicon{font-size:13px;line-height:1;width:16px;text-align:center;overflow:hidden}
 .yxsl-raildot{width:10px;height:10px;border-radius:50%;background:var(--tag,currentColor);box-shadow:inset 0 0 0 1px #0002}
 .yxsl-railflyout{flex:0 0 144px;width:144px;display:none;flex-direction:column;gap:2px;padding:6px 4px 6px 2px;overflow-y:auto;overflow-x:hidden;max-height:100%}
@@ -712,8 +718,9 @@ window.__ModuleLoader__.load({
                 // 收起时只有彩色圆点（46px），鼠标移上去展开成 172px 显示名字。
                 // 贴左边缘的一列图标 + 悬停弹出的名字浮层：
                 // 鼠标划到哪个名字，会话列表就临时切到那个标签；点一下才定下来。
-                function TagRail({ live }) {
+                function TagRail({ live, useSessionStatus }) {
                   const state = useSource(data), f = useSource(filter), catalog = useSource(sessions);
+                  const statuses = typeof useSessionStatus === 'function' ? useSessionStatus(value => value) : null;
                   const allOn = !f.untagged && f.ids.length === 0;
                   const oneOn = id => !f.untagged && f.ids.length === 1 && f.ids[0] === id;
                   const previewOf = key => key === '__all'
@@ -725,21 +732,24 @@ window.__ModuleLoader__.load({
                   const visible = React.useMemo(() => new Set(catalog.visible || []), [catalog.visible]);
                   const counts = React.useMemo(() => {
                     const map = new Map();
-                    const add = (key, running) => {
-                      if (!map.has(key)) map.set(key, { total: 0, running: 0 });
+                    const add = (key, running, waiting) => {
+                      if (!map.has(key)) map.set(key, { total: 0, running: 0, waiting: 0 });
                       const count = map.get(key);
                       count.total++;
                       if (running) count.running++;
+                      if (waiting) count.waiting++;
                     };
                     for (const id of visible) {
-                      const running = live?.[id]?.running === true;
-                      add('__all', running);
+                      const status = statuses?.get(id);
+                      const running = (status?.running ?? live?.[id]?.running) === true;
+                      const waiting = !!status?.pendingInteraction;
+                      add('__all', running, waiting);
                       const tags = idsFor(state, id);
-                      if (!tags.length) add('__untagged', running);
-                      else for (const tag of new Set(tags)) add(tag, running);
+                      if (!tags.length) add('__untagged', running, waiting);
+                      else for (const tag of new Set(tags)) add(tag, running, waiting);
                     }
                     return map;
-                  }, [state.assignments, visible, live]);
+                  }, [state.assignments, visible, live, statuses]);
                   const activityFor = key => {
                     const { total = 0, running = 0 } = counts.get(key) || {};
                     const percent = total ? 100 * running / total : 0;
@@ -763,10 +773,21 @@ window.__ModuleLoader__.load({
                     const activityColor = plain ? activityColors[plainIndex++ % activityColors.length] : tone(tag.color);
                     entries.push({ key: tag.id, name: tag.name, tint: tagTone(tag), activityColor, icon: tag.icon || '', plain, active: oneOn(tag.id) });
                   }
-                  const accessibleName = entry => entry.name + '，' + activityFor(entry.key).summary;
-                  const glyph = entry => entry.icon
-                    ? h('span', { className: 'yxsl-railicon', style: { color: entry.tint, filter: entry.plain ? 'grayscale(1)' : undefined } }, entry.icon)
-                    : h('span', { className: 'yxsl-raildot', style: { '--tag': entry.tint } });
+                  const accessibleName = entry => {
+                    const waiting = counts.get(entry.key)?.waiting || 0;
+                    return entry.name + '，' + activityFor(entry.key).summary + (waiting ? '，等待你处理 ' + waiting + ' 条' : '');
+                  };
+                  const glyph = (entry, iconOnly = false) => {
+                    const { running = 0, waiting = 0 } = counts.get(entry.key) || {};
+                    return h('span', { className: 'yxsl-railglyph', 'aria-hidden': true, title: running || waiting ? accessibleName(entry) : undefined },
+                      !iconOnly ? null : entry.icon
+                        ? h('span', { className: 'yxsl-railicon', style: { color: entry.tint, filter: entry.plain ? 'grayscale(1)' : undefined } }, entry.icon)
+                        : h('span', { className: 'yxsl-raildot', style: { '--tag': entry.tint } }),
+                      running > 0 && h('svg', { className: 'yxsl-running-ring', width: 16, height: 20, viewBox: '0 0 16 20' },
+                        h('circle', { cx: 8, cy: 10, r: 7, pathLength: 100, fill: 'none', stroke: 'currentColor', strokeWidth: 1.5, strokeDasharray: '34 66', strokeLinecap: 'round' })),
+                      waiting > 0 && h('svg', { className: 'yxsl-waiting-mark', width: 8, height: 8, viewBox: '0 0 8 8' },
+                        h('path', { d: 'M3 2v4m2-4v4', stroke: 'currentColor', strokeWidth: 1.1, strokeLinecap: 'round' })));
+                  };
                   const commit = entry => {
                     setFilter(entry.active && entry.key !== '__all'
                       ? { ids: [], mode: 'any', untagged: false }
@@ -777,7 +798,7 @@ window.__ModuleLoader__.load({
                     className: 'yxsl-railitem' + (entry.active ? ' is-on' : ''), style: { '--tag': entry.tint },
                     onMouseEnter: () => hover.set(previewOf(entry.key)),
                     onClick: () => { hover.set(null); commit(entry); },
-                  }, glyph(entry), activity(entry)));
+                  }, glyph(entry, true), activity(entry)));
                   const flyRows = entries.map(entry => h('button', {
                     key: 'f:' + entry.key, type: 'button', 'aria-label': accessibleName(entry), 'aria-pressed': entry.active,
                     className: 'yxsl-railflyitem' + (entry.active ? ' is-on' : ''), style: { '--tag': entry.tint },
@@ -785,7 +806,7 @@ window.__ModuleLoader__.load({
                     onClick: () => { hover.set(null); commit(entry); },
                   },
                   h('span', { className: 'yxsl-railflyname' }, entry.name),
-                  activity(entry),
+                  glyph(entry), activity(entry),
                   h('span', { className: 'yxsl-railcount', title: '未归档、有标题的会话数' }, String(counts.get(entry.key)?.total || 0))));
                   return h('nav', { className: 'yxsl yxsl-rail', 'aria-label': '标签页签', onMouseLeave: () => hover.set(null) },
                     h('div', { className: 'yxsl-railscroll' }, ...railRows),
@@ -950,7 +971,7 @@ window.__ModuleLoader__.load({
                   // Sidebar collapsed to rail (icon-only) or no width info: never restructure it.
                   if (props.wide === false) return tree;
                   return h('div', { className: 'yxsl-shell' },
-                    h(RailBoundary, {}, h(TagRail, { live: rawSnapshot?.byId })),
+                    h(RailBoundary, {}, h(TagRail, { live: rawSnapshot?.byId, useSessionStatus: props.useSessionStatus })),
                     h('div', { className: 'yxsl-shellbody' }, tree));
                 }
                 saved.set(entry, { Original, Browser });

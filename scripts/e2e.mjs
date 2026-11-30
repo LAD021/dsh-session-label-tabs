@@ -158,6 +158,19 @@ async function tagScenario(browser, url) {
     const track = tag.locator('.yxsl-activity');
     const geometry = await track.evaluate(bar => ({ width: bar.offsetWidth, height: bar.offsetHeight, afterIcon: bar.offsetLeft >= bar.previousElementSibling.offsetLeft + bar.previousElementSibling.offsetWidth, ratio: parseFloat(bar.firstElementChild.style.width), summary: bar.title }));
     check('运行占比条位于图标右侧并渲染为细直线', geometry.width === 16 && geometry.height === 3 && geometry.afterIcon && geometry.ratio >= 0 && geometry.ratio <= 100 && geometry.summary.startsWith('正在运行'), JSON.stringify(geometry));
+    // No real turns or approvals are started: exercise the CSS in the actual rail
+    // with a local SVG fixture. The adapter test covers status-driven mounting.
+    const glyph = tag.locator('.yxsl-railglyph');
+    await glyph.evaluate(el => el.insertAdjacentHTML('beforeend', '<svg data-status-fixture class="yxsl-running-ring" width="16" height="20"><circle cx="8" cy="10" r="7"/></svg><svg data-status-fixture class="yxsl-waiting-mark" width="8" height="8"></svg>'));
+    const ring = glyph.locator('circle');
+    const waitingMark = glyph.locator('.yxsl-waiting-mark[data-status-fixture]');
+    const animation = () => ring.evaluate(el => getComputedStyle(el).animationName);
+    const before = await animation();
+    const waitingStyle = await waitingMark.evaluate(el => ({ animation: getComputedStyle(el).animationName, color: getComputedStyle(el).backgroundColor }));
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    check('运行边框慢转，等待角标静止，减少动态效果时都不动', before === 'yxsl-orbit' && waitingStyle.animation === 'none' && waitingStyle.color === 'rgb(251, 191, 86)' && await animation() === 'none');
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    await glyph.locator('[data-status-fixture]').evaluateAll(els => els.forEach(el => el.remove()));
     await tag.click();
     await page.waitForFunction(ids => {
       const shown = [...document.querySelectorAll('.yxsl-shellbody [data-row-key^="session:"]')].map(el => el.dataset.rowKey.slice(8));

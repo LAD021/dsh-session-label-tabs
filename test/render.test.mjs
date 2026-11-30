@@ -129,8 +129,13 @@ test('悬停页签弹出所有标签名；划到某个标签，会话列表实�
   await new Promise(resolve => setTimeout(resolve, 10));
 
   const ALL = { ids: ['session-a', 'session-b'], byId: { 'session-a': { running: true }, 'session-b': { running: true } } };
+  const statuses = new Map([
+    ['session-a', { pendingInteraction: { kind: 'approval' } }], // archived, must not count
+    ['session-c', { pendingInteraction: { kind: 'question' } }],
+  ]);
   const props = {
     wide: true,
+    useSessionStatus: selector => selector(statuses),
     useSessions: selector => selector(ALL),
     actions: {}, searchSessions: async () => ({ items: [] }), open: () => {},
   };
@@ -171,10 +176,23 @@ test('悬停页签弹出所有标签名；划到某个标签，会话列表实�
     ['正在运行 1/1（100%）', '100%'], ['正在运行 1/1（100%）', '100%'],
   ]);
   assert.deepEqual(meters(flyRows), meters(railButtons));
+  const indicators = button => {
+    const modes = [];
+    walk(button, node => {
+      if (node.className === 'yxsl-running-ring') modes.push('running');
+      if (node.className === 'yxsl-waiting-mark') modes.push('waiting');
+    });
+    return modes;
+  };
+  assert.deepEqual(railButtons.map(indicators), [['running', 'waiting'], ['waiting'], ['running'], ['running']]);
+  assert.match(railButtons[0].props['aria-label'], /等待你处理 1 条/);
+  assert.match(railButtons[1].props['aria-label'], /等待你处理 1 条/);
+  statuses.delete('session-c');
   ALL.byId['session-b'].running = false;
   const next = [];
   walk(render(Browser(props)), node => { if (String(node.className || '').startsWith('yxsl-railitem')) next.push(node); });
   assert.deepEqual(meters(next).map(([, width]) => width), ['0%', '0%', '0%', '0%']);
+  assert.deepEqual(next.map(indicators), [[], [], [], []]);
 
   // 未悬停时，原生列表拿到的是全部会话
   assert.deepEqual(passed.useSessions(v => v).ids, ['session-a', 'session-b']);
