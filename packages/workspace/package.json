@@ -1,7 +1,7 @@
 {
   "name": "dsh-workspace-tags",
-  "description": "DSH 侧边栏（fork 自 @deepseek-ai/dsh-client-ui-workspace，MIT）：把会话标签页签、徽标与智能排序做进侧栏本体。",
-  "version": "0.1.0",
+  "description": "[实验，未启用] DSH 侧边栏 fork（自 @deepseek-ai/dsh-client-ui-workspace，MIT）：把标签页签、筛选与智能排序做进侧栏本体。",
+  "version": "0.1.1",
   "type": "module",
   "main": "lib/index.js",
   "exports": {

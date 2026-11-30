@@ -6,30 +6,54 @@ DSH 会话标签**页签**：在侧栏会话列表上方按标签分页签，点
 > 上游提供标签的增删改、悬浮打标、标题着色 / 标签符号与「视图选项 → 按标签筛选」；本仓库只做一件事：
 > 把那个埋在菜单里的筛选变成**一眼可见、一点即切的页签条**。
 
-## 目标
+> **稳定版 1.0.0**（2026-11-30）。单测 49/49、端到端 13/13 通过；桌面端在用的就是这一版。
+
+## 它给你什么
 
 侧栏会话列表上方一条页签：
 
 ```
-[ 全部 ] [ 未打标 ] [ 等待中 ] [ 运行中 ] [ 小任务 ] [ 实验主线 ] [ 指挥使 ]
+[ 全部 44 ] [ 未打标 1 ] [ ◷ 等待中 11 ] [ 🌐 浏览器自动化 0 ] [ ⚑ 指挥使 5 ] …
 ```
 
-- 点一下 = 只看该标签的会话；再点「全部」回到不筛选。
-- 选中态高亮、标签多时横向滚动、右键页签可多选（并集 / 交集）。
-- 筛选复用上游已经在用的 `filter = { ids, mode, untagged }`：它喂给原生列表的是**过滤后的快照**，
-  分页、远程搜索、手动排序保护都跟着走，不是「隐藏几行」。
+- 点一下 = 只看该标签的会话；再点一次回到全部。
+- 每个页签带角标，口径见下「会话口径」。
+- 点标签 = 过滤**真实快照**（`filter = { ids, mode, untagged }`），分页、搜索、排序都跟着走，不是「隐藏几行」。
 
-## 状态
+## 状态（1.0.0）
 
-- [x] 从上游 0.1.4 源码 fork，改包名与 bundle patch
-- [ ] 页签条渲染（Portal 挂在会话列表容器前）
-- [ ] 设置项：是否显示页签、哪些标签上页签、位置
-- [ ] 适配失败时自动不显示（不得影响原有标签功能）
+- [x] 页签条（标签再多横向滚动，悬停预览、点击定住）
+- [x] 每个页签带未归档会话计数
+- [x] 右键会话 → 标签（打标 / 取消）、标题着色 / 标签符号、设置页
+- [x] 新会话自动跟随当前标签（可关）
+- [x] **智能排序**：置顶 → 没在跑的（久未回复在前）→ 正在跑 → 被雪藏 → 等待中
+- [x] **雪藏（snooze）**：AI 专用，无界面入口，行上显示 🔒 HH:MM 解锁
+- [x] 本地脚本通道 + CLI + 随包技能（AI 会自己打标/雪藏/改名/归档）
+- [ ] 侧边栏 fork（`packages/workspace`）：已能替换并跑通页签与排序，**未启用**，见该目录 README
 
-## 安装（开发中）
+## 安装
+
+桌面端（当前做法，实测可用）：
 
 ```powershell
-dsh plugin --profile desktop add "link:<本仓库路径>"
+# 1. 把仓库放到 ~/.dsh/plugins 下（软链或 junction 均可）
+cmd /c mklink /J "$HOME\.dsh\plugins\dsh-session-label-tabs" "E:\WORK2027-longterm\标签插件dsh"
+
+# 2. 在 profile 里登记依赖与 bundle
+#    ~/.dsh/profiles/desktop/package.json
+#      dependencies: "dsh-session-label-tabs": "link:../../plugins/dsh-session-label-tabs"
+#      dsh.profile.bundles: 追加 "dsh-session-label-tabs"
+
+# 3. 完全退出 DeepSeek Harness 再打开
+```
+
+> `dsh plugin --profile desktop add` 走不通：desktop profile 由 Electron 独占管理，CLI 会直接拒绝。
+> 新增 bundle 也不会被 HMR 拉进来，必须重启宿主。
+
+技能（让任意 AI 助手会用这套 CLI）：
+
+```powershell
+npm run skill:install     # 装到 ~/.agents/skills/dsh-session-labels/SKILL.md
 ```
 
 ## 默认配置

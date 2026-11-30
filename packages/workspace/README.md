@@ -1,4 +1,8 @@
-# dsh-workspace-tags（侧边栏 fork）
+# dsh-workspace-tags（侧边栏 fork · 实验，未启用）
+
+> 1.0.0 稳定版**不含**这个包：桌面端跑的是根目录那套插件（DOM 适配 + 官方排序账本）。
+> 保留它是因为已验证可替换官方 `ui-workspace`、页签与排序在内核里跑通，DSH 改版时是备选路线。
+> 启用方法见文末「装上」；根插件那层侧栏包裹会自动跳过（`window.__DSH_WORKSPACE_TAGS__`）。
 
 fork 自 `@deepseek-ai/dsh-client-ui-workspace` 0.2.2-rc.5（MIT，见 LICENSE）。
 目的：把会话标签**做进侧边栏本体**，不再靠 wrapper 包一层、靠 DOM 注入改菜单。
