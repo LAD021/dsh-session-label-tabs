@@ -117,6 +117,65 @@ async function startHost() {
 const pad = n => String(n).padStart(2, '0');
 const hhmm = ms => { const t = new Date(ms); return `${pad(t.getHours())}:${pad(t.getMinutes())}`; };
 
+// Only this browser sees the test tag and timestamps. No POST or real label edits.
+async function tagScenario(browser, url) {
+  const context = await browser.newContext({ viewport: { width: 1400, height: 5000 } });
+  await context.addInitScript(() => localStorage.setItem('youxia-session-labels:tidy', '1'));
+  const page = await context.newPage();
+  const fixture = { id: 'tag-sort-test', name: '排序测试', color: '#4ADE80', icon: '▷' };
+  const plain = { id: 'tag-group-test', name: '无色分组测试', color: '#F87171', icon: '🔧', showInSidebar: true, showColor: false };
+  const hidden = { id: 'tag-hidden-test', name: '隐藏页签测试', color: '#60A5FA', showInSidebar: false, showColor: true };
+  let expected = [];
+  await page.route('**/youxia-session-labels/api', async route => {
+    if (route.request().method() !== 'GET') return route.abort();
+    const response = await route.fetch(), data = await response.json();
+    if (!expected.length && data.sessions?.ready) {
+      const pinned = new Set(data.sessions.pinned), archived = new Set(data.sessions.archived);
+      expected = data.sessions.items.filter(x => !x.blank && !archived.has(x.sessionId) && !pinned.has(x.sessionId)).sort((a, b) => a.updatedAt - b.updatedAt).slice(0, 8).map(x => x.sessionId);
+    }
+    for (const [i, id] of expected.entries()) {
+      data.sessions.items.find(x => x.sessionId === id).updatedAt = 1000 + i;
+      data.assignments[id] = [fixture.id];
+    }
+    data.tags.unshift(plain, hidden, fixture);
+    data.appearance = 'tint';
+    if (expected.length) data.assignments[expected.at(-1)] = [plain.id];
+    await route.fulfill({ response, json: data });
+  });
+  const sidebar = page.locator('.yxsl-shellbody');
+  const rows = () => sidebar.locator('[data-row-key^="session:"]').evaluateAll(els => els.map(el => el.dataset.rowKey.slice(8)));
+  const mode = () => page.evaluate(() => JSON.parse(localStorage.getItem('dsh.workspace.view.v5') || '{}').orderBy);
+  try {
+    await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 60000 });
+    const tag = page.locator('.yxsl-railitem[title="排序测试"]');
+    await tag.waitFor({ timeout: 45000 });
+    if (expected.length < 3) throw new Error('Not enough fixture sessions');
+    if (await page.locator('[data-row-key^="workspace:"]').count()) {
+      await page.getByLabel('视图选项').first().click();
+      await page.getByText('单列表').first().click();
+    }
+    await page.waitForFunction(() => JSON.parse(localStorage.getItem('dsh.workspace.view.v5') || '{}').orderBy === 'yxsl-smart-sort');
+    await tag.click();
+    await page.waitForFunction(ids => {
+      const shown = [...document.querySelectorAll('.yxsl-shellbody [data-row-key^="session:"]')].map(el => el.dataset.rowKey.slice(8));
+      return ids.every(id => shown.includes(id));
+    }, expected.slice(0, -1));
+    const coloredIds = expected.slice(0, -1);
+    const selected = (await rows()).filter(id => coloredIds.includes(id));
+    const orderBy = await mode();
+    check('标签页：点选后保留智能排序，行序仍旧到新', orderBy === 'yxsl-smart-sort' && selected.join() === coloredIds.join(), '模式='+orderBy+'；'+selected.length+' 条测试会话');
+    const titleColors = () => sidebar.locator('.yxsl-title-variant').evaluateAll(els => els.map(el => getComputedStyle(el).color));
+    const shades = new Set(await titleColors());
+    check('有色标签内的标题使用多种同色系', shades.size > 1, shades.size + ' 种计算颜色');
+    const rail = await page.locator('.yxsl-railitem').evaluateAll(els => els.map(el => el.title));
+    check('侧栏隐藏入口，无色分组放在有色入口后面', !rail.includes(hidden.name) && rail.includes(plain.name) && rail.indexOf(plain.name) > rail.indexOf(fixture.name));
+    await page.locator('.yxsl-railitem[title="无色分组测试"]').click();
+    const plainRow = sidebar.locator('[data-row-key="session:' + expected.at(-1) + '"]');
+    await plainRow.waitFor();
+    check('无色分组仍可过滤，不染标题也不退出智能排序', (await plainRow.locator('.yxsl-title-color').count()) === 0 && (await mode()) === 'yxsl-smart-sort');
+  } finally { await context.close(); }
+}
+
 async function scenario(browser, url) {
   const context = await browser.newContext({ viewport: { width: 1400, height: 7000 } });
   // 一加载就开着智能排序
@@ -268,7 +327,8 @@ try {
   console.log('影子宿主已就绪');
   const { chromium } = createRequire(import.meta.url)(pwDir);
   browser = await chromium.launch({ headless: true, channel: 'msedge' });
-  tested = await scenario(browser, host.url);
+  if (process.env.DSH_TAG_VIEW_TEST === '1') await tagScenario(browser, host.url);
+  else tested = await scenario(browser, host.url);
 } catch (error) {
   check('端到端流程跑完', false, String(error).slice(0, 300));
 } finally {

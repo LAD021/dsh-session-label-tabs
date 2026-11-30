@@ -8,6 +8,12 @@ window.__ModuleLoader__.load({
     const COLORS = ['#FF3B30', '#FF9500', '#C8960A', '#34C759', '#32ADE6', '#007AFF', '#AF52DE', '#FF2D55', '#A2845E', '#6E6E73'];
     const COLOR_NAMES = ['红色', '橙色', '黄色', '绿色', '青色', '蓝色', '紫色', '粉色', '棕色', '灰色'];
     const tone = color => String(color).toUpperCase() === '#8E8E93' ? '#6E6E73' : color;
+    const isWaiting = tag => tag?.name === '等待中';
+    const showColor = tag => isWaiting(tag) || tag?.showColor !== false;
+    const showInSidebar = tag => isWaiting(tag) || tag?.showInSidebar !== false;
+    const displayOf = tag => ({ showColor: showColor(tag), showInSidebar: showInSidebar(tag) });
+    const neutral = 'var(--dsw-alias-label-secondary,#888)';
+    const tagTone = tag => showColor(tag) ? tone(tag.color) : neutral;
     // 「智能排序」自己的图标：三条递减横线（排序）+ 右上角星（智能）。
     const SMART_SORT_ICON = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">'
       + '<path d="M3 6h11M3 12h8M3 18h5"/>'
@@ -29,6 +35,14 @@ window.__ModuleLoader__.load({
       return { ...snapshot, ids, byId: Object.fromEntries(ids.map(id => [id, snapshot.byId[id]])) };
     }
     const filterActive = f => f.untagged || f.ids.length > 0;
+    // 按会话 ID 选同色系变体：筛选、重排、重新加载都不换色。
+    const rowTints = [['-20', '.83'], ['-7', '.65'], ['8', '.96'], ['20', '.76']];
+    function rowTint(id) {
+      let hash = 2166136261;
+      for (let i = 0; i < id.length; i++) hash = Math.imul(hash ^ id.charCodeAt(i), 16777619);
+      return rowTints[(hash >>> 0) % rowTints.length];
+    }
+    const titleTag = (tags, selectedId) => tags.find(tag => tag.id === selectedId && showColor(tag)) || tags.find(showColor);
     // 新会话自动跟随当前标签：只有单标签筛选才有唯一目标；多选 / 未打标 / 全部不跟。
     const followTarget = filter => (!filter.untagged && filter.ids.length === 1) ? filter.ids[0] : null;
     // 比对「上一轮见过的 id」，返回这一轮新出现的会话 id。
@@ -215,6 +229,9 @@ window.__ModuleLoader__.load({
 .yxsl-backdrop{position:fixed;inset:0;z-index:2200;background:#0004;display:grid;place-items:center;padding:20px}.yxsl-dialog{background:var(--dsw-specific-menu,#fff);color:var(--dsw-alias-label-primary,#222);border:1px solid var(--dsw-alias-border-l1,#8884);border-radius:16px;padding:22px;width:min(440px,100%);max-height:85vh;overflow:auto;box-shadow:0 20px 80px #0004;font-size:13px;line-height:1.5}.yxsl-dialog h2{font-size:15px;font-weight:600;margin:0}.yxsl-error{color:var(--dsw-alias-label-error,#e44848);font-size:12px;line-height:1.5;white-space:pre-wrap}.yxsl-danger{color:var(--dsw-alias-label-error,#e44848)!important}
 .yxsl-filter{padding:0;font-size:13px;line-height:20px;font-weight:400;color:var(--dsw-alias-label-primary)}.yxsl-filter:before{content:'';display:block;height:.5px;margin:3px 8px;background:var(--dsw-alias-border-l2,#8883)}.yxsl-filterlabel,.yxsl-filterhint{padding:3px 8px;font-size:11px;line-height:15px;font-weight:400;color:var(--dsw-alias-label-tertiary,#888)}.yxsl-filterhint{margin:0}.yxsl-filterlist{max-height:210px;overflow:auto;display:flex;flex-direction:column}.yxsl-filteritem{border:0;background:transparent;text-align:left;display:flex;align-items:center;gap:6px;width:100%;min-height:30px;padding:4px 8px;border-radius:var(--dsw-radius-md,8px);font-size:13px;line-height:20px;font-weight:400}.yxsl-filteritem:hover,.yxsl-filteritem:focus-visible{background:var(--dsw-alias-interactive-bg-hover,#8882);outline:none}.yxsl-filtericon,.yxsl-filtercheck{display:inline-flex;flex:none;width:14px;height:14px;align-items:center;justify-content:center}.yxsl-filtercheck{margin-inline-start:auto}.yxsl-filter select{height:30px;font-size:13px;line-height:20px}
 .yxsl-marks{display:inline-flex;gap:3px;align-items:center;flex:none}.yxsl-snooze{flex:none;display:inline-flex;align-items:center;gap:3px;height:16px;padding:0 5px 0 4px;border-radius:5px;background:color-mix(in srgb,var(--dsw-alias-label-tertiary,#8e8e93) 14%,transparent);color:var(--dsw-alias-label-tertiary,#8e8e93);font-size:10px;line-height:16px;white-space:nowrap}.yxsl-snooze-time{font-weight:500;font-variant-numeric:tabular-nums;color:var(--dsw-alias-label-secondary,#c7c7cc)}.yxsl-released{display:inline-flex;margin-left:4px;color:#FBBF24;vertical-align:middle}[data-row-key^="session:"]:has([data-yxsl-snooze]) [class*="timestamp"]{display:none}.yxsl-title-color{color:var(--yxsl-color)!important}
+@supports (color: color-mix(in oklab, oklch(from red l c calc(h + 20)), black)) {
+  .yxsl-title-color.yxsl-title-variant{color:color-mix(in oklab,var(--dsw-alias-label-primary,CanvasText) 60%,oklch(from var(--yxsl-color) l calc(c * var(--yxsl-chroma)) calc(h + var(--yxsl-hue))))!important}
+}
 .yxsl-row-action{flex:none;display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;margin:-4px;border:0;border-radius:var(--dsw-radius-xs);padding:0;background:transparent;cursor:pointer;color:var(--dsw-alias-label-tertiary)}.yxsl-row-action:focus-visible{outline-offset:-2px}@media (hover:hover){.yxsl-row-action:hover{color:var(--dsw-alias-label-primary)}}
 .yxsl-empty{padding:18px 0;text-align:center;color:var(--dsw-alias-label-tertiary,#888)}
 .yxsl-shell{display:flex;align-items:stretch;flex:1 1 auto;width:100%;height:100%;min-width:0;min-height:0}
@@ -324,7 +341,6 @@ window.__ModuleLoader__.load({
             clone.addEventListener('click', event => {
               event.preventDefault();
               event.stopPropagation();
-              setFilter({ ids: [], mode: 'any', untagged: false });
               setTidy(true);
             }, true);
             updated.after(clone);
@@ -416,16 +432,23 @@ window.__ModuleLoader__.load({
         function Editor({ tag, sessionId, onDone }) {
           const [name, setName] = React.useState(tag?.name || '');
           const [color, setColor] = React.useState(tag?.color || COLORS[0]);
+          const [sidebar, setSidebar] = React.useState(showInSidebar(tag));
+          const [colored, setColored] = React.useState(showColor(tag));
+          const fixed = isWaiting(tag) || name.trim() === '等待中';
+          const display = fixed ? {} : { showInSidebar: sidebar, showColor: colored };
           const status = useSource(ui);
           return h('form', { className: 'yxsl-stack', onSubmit: async event => {
             event.preventDefault();
-            if (await mutate(tag ? { op: 'update', id: tag.id, name, color, expected: { name: tag.name, color: tag.color } }
-              : { op: 'create', name, color, ...(sessionId ? { sessionId } : {}) })) onDone?.();
+            if (await mutate(tag ? { op: 'update', id: tag.id, name, color, ...display, expected: { name: tag.name, color: tag.color, ...displayOf(tag) } }
+              : { op: 'create', name, color, ...display, ...(sessionId ? { sessionId } : {}) })) onDone?.();
           } }, h('label', { className: 'yxsl-stack', style: { gap: 6 } }, '标签名称',
-            h('input', { className: 'yxsl-input', value: name, maxLength: 64, required: true, autoFocus: true,
+            h('input', { className: 'yxsl-input', value: name, maxLength: 64, required: true, autoFocus: true, readOnly: isWaiting(tag),
               placeholder: '例如：论文、待整理、重要', onChange: event => setName(event.target.value) })),
-          h(Palette, { value: color, onChange: setColor }),
-          h('div', { className: 'yxsl-row' }, h('span', {}, '自定颜色'), h('label', { className: 'yxsl-swatch yxsl-colorpick', style: { '--tag': color }, title: '自定颜色' }, h('input', { type: 'color', value: color, 'aria-label': '自定颜色', onChange: event => setColor(event.target.value.toUpperCase()) })),
+          fixed ? h('p', { className: 'yxsl-muted' }, '「等待中」保留特殊显示与排序规则。') : h('div', { className: 'yxsl-stack', style: { gap: 8 } },
+            h('label', { className: 'yxsl-row' }, h('input', { type: 'checkbox', checked: sidebar, onChange: event => setSidebar(event.target.checked) }), '显示在侧栏'),
+            h('label', { className: 'yxsl-row' }, h('input', { type: 'checkbox', checked: colored, onChange: event => setColored(event.target.checked) }), '显示颜色')),
+          (fixed || colored) && h(Palette, { value: color, onChange: setColor }),
+          (fixed || colored) && h('div', { className: 'yxsl-row' }, h('span', {}, '自定颜色'), h('label', { className: 'yxsl-swatch yxsl-colorpick', style: { '--tag': color }, title: '自定颜色' }, h('input', { type: 'color', value: color, 'aria-label': '自定颜色', onChange: event => setColor(event.target.value.toUpperCase()) })),
             h('span', { className: 'yxsl-chip', style: { '--tag': color } }, h(TagIcon, { color, size: 14, filled: true }), h('span', {}, name || '标签预览'))),
           status.error && h('p', { role: 'alert', className: 'yxsl-error' }, status.error),
           h('div', { className: 'yxsl-row', style: { justifyContent: 'flex-end' } },
@@ -443,7 +466,7 @@ window.__ModuleLoader__.load({
                 // The menu list is portaled, so its own outside-pointer handler is the native close.
                 document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerId: 1, pointerType: 'mouse' }));
               } },
-            h('span', { className: 'yxsl-filtericon' }, tag ? h(TagIcon, { size: 14, color: tone(tag.color), filled: true }) : null),
+            h('span', { className: 'yxsl-filtericon' }, tag ? h(TagIcon, { size: 14, color: tagTone(tag), filled: true }) : null),
             h('span', { className: 'yxsl-grow' }, label),
             h('span', { className: 'yxsl-filtercheck' }, checked ? '✓' : ''));
           }
@@ -491,7 +514,7 @@ window.__ModuleLoader__.load({
                 h('option', { value: 'marks' }, '标签符号'))),
               h('p', { className: 'yxsl-muted' }, appearance === 'marks'
                 ? '只显示标签符号，不改变标题颜色。'
-                : '标题使用第一个标签的颜色。还有其他标签时，用标签符号显示。')),
+                : '标题使用第一个启用颜色的标签。关闭颜色的标签仍可筛选和打标。')),
             h('div', { className: 'yxsl-field' },
               h('label', { className: 'yxsl-fieldhead' }, h('span', { className: 'yxsl-label' }, '新会话自动跟随标签'),
                 h('input', { type: 'checkbox', checked: following, onChange: event => setFollow(event.target.checked) })),
@@ -507,7 +530,8 @@ window.__ModuleLoader__.load({
                 const count = `${rows.length} 个会话关联${deleted || archived ? `（${[deleted && `${deleted} 个已删除`, archived && `${archived} 个已归档`].filter(Boolean).join('，')}）` : ''}`;
                 return h('div', { key: tag.id },
                   h('div', { className: 'yxsl-tagrow' },
-                    h('span', { className: 'yxsl-chip', style: { '--tag': tone(tag.color) } }, h(TagIcon, { color: tone(tag.color), filled: true }), h('span', {}, tag.name)),
+                    h('span', { className: 'yxsl-chip', style: { '--tag': tagTone(tag) } }, h(TagIcon, { color: tagTone(tag), filled: true }), h('span', {}, tag.name)),
+                    h('span', { className: 'yxsl-muted', title: isWaiting(tag) ? '保留特殊行为' : '在编辑标签中调整' }, isWaiting(tag) ? '特殊' : [showInSidebar(tag) && '侧栏', showColor(tag) && '颜色'].filter(Boolean).join(' · ') || '只打标'),
                     rows.length ? h('button', { className: 'yxsl-count yxsl-grow', 'aria-expanded': open, onClick: () => updateUI({ expanded: open ? status.expanded.filter(id => id !== tag.id) : [...status.expanded, tag.id] }) }, count) : h('span', { className: 'yxsl-count yxsl-grow' }, count),
                     h('button', { className: 'yxsl-btn', onClick: () => openModal({ kind: 'edit', tag }) }, '编辑'),
                     h('button', { className: 'yxsl-btn yxsl-danger', onClick: () => openModal({ kind: 'remove', tag }) }, '删除'),
@@ -532,7 +556,10 @@ window.__ModuleLoader__.load({
           const state = useSource(data), catalog = useSource(sessions);
           const ids = new Set(idsFor(state, sessionId));
           const tags = state.tags.filter(tag => ids.has(tag.id));
-          const shown = state.appearance === 'marks' ? tags : tags.slice(1);
+          const preview = useSource(hover), chosen = useSource(filter);
+          const current = followTarget(preview || chosen);
+          const primary = state.appearance === 'marks' ? null : titleTag(tags, current);
+          const shown = tags.filter(tag => tag !== primary);
           // 被雪藏（snooze）的会话：行上的相对时间换成括号里的解锁时间（官方的时间元素由样式藏起来），到点自动恢复。
           const until = Number(state.snoozes?.[sessionId]);
           const held = until > Date.now();
@@ -544,7 +571,7 @@ window.__ModuleLoader__.load({
           const label = shown.map(tag => tag.name).join('、');
           return h(React.Fragment, {},
             shown.length > 0 && h('span', { className: 'yxsl-marks', title: label, 'aria-label': `标签：${label}` },
-              ...shown.map(tag => h(TagIcon, { key: tag.id, size: 12, color: tone(tag.color), filled: true }))),
+              ...shown.map(tag => h(TagIcon, { key: tag.id, size: 12, color: tagTone(tag), filled: true }))),
             // 雪藏中：小胶囊 = 小锁 + 时间（加粗等宽）+「解锁」；跨天时前面带日期。
             held && h('span', { className: 'yxsl-snooze', 'data-yxsl-snooze': sessionId, title: `已雪藏${unlockLabel(until)}；在这个会话里说话也会立刻解除`, 'aria-label': unlockLabel(until) },
               h('svg', { width: 11, height: 11, viewBox: '0 0 16 16', 'aria-hidden': 'true', style: { display: 'block', flex: 'none' } },
@@ -577,7 +604,7 @@ window.__ModuleLoader__.load({
           const state = data.getSnapshot(), status = ui.getSnapshot(), tags = idsFor(state, sessionId);
           return [
             ...state.tags.map(tag => ({ id: tag.id, label: `${tags.includes(tag.id) ? '✓  ' : ''}${tag.name}`,
-              icon: { key: `${NS}.color`, src: tone(tag.color) }, disabled: status.pending,
+              ...(showColor(tag) ? { icon: { key: `${NS}.color`, src: tone(tag.color) } } : {}), disabled: status.pending,
               run: async () => { await mutate({ op: 'assign', sessionId, id: tag.id, enabled: !tags.includes(tag.id) }); } })),
             { id: 'create', label: '＋ 新建标签…', separatorBefore: !!state.tags.length, disabled: status.loading || status.pending,
               run: () => openModal({ kind: 'create', sessionId }) },
@@ -589,7 +616,7 @@ window.__ModuleLoader__.load({
           const state = useSource(data);
           return h('div', { className: 'yxsl yxsl-hover' }, ...idsFor(state, sessionId).map(id => {
             const tag = state.tags.find(tag => tag.id === id);
-            return tag && h('span', { key: id, className: 'yxsl-chip', style: { '--tag': tone(tag.color) } }, h(TagIcon, { size: 12, color: tone(tag.color) }), tag.name);
+            return tag && h('span', { key: id, className: 'yxsl-chip', style: { '--tag': tagTone(tag) } }, h(TagIcon, { size: 12, color: tagTone(tag) }), tag.name);
           }));
         }
         function Modal({ modal }) {
@@ -711,12 +738,14 @@ window.__ModuleLoader__.load({
                     { key: '__all', name: '全部', tint: 'var(--dsw-alias-label-primary,currentColor)', icon: '🗂', active: allOn },
                     { key: '__untagged', name: '未打标', tint: 'var(--dsw-alias-label-tertiary,#888)', icon: '○', active: f.untagged === true },
                   ];
-                  for (const tag of state.tags) entries.push({ key: tag.id, name: tag.name, tint: tone(tag.color), icon: tag.icon || '', active: oneOn(tag.id) });
+                  const sidebarTags = state.tags.filter(showInSidebar);
+                  for (const tag of [...sidebarTags.filter(showColor), ...sidebarTags.filter(tag => !showColor(tag))]) {
+                    entries.push({ key: tag.id, name: tag.name, tint: tagTone(tag), icon: tag.icon || '', plain: !showColor(tag), active: oneOn(tag.id) });
+                  }
                   const glyph = entry => entry.icon
-                    ? h('span', { className: 'yxsl-railicon', style: { color: entry.tint } }, entry.icon)
+                    ? h('span', { className: 'yxsl-railicon', style: { color: entry.tint, filter: entry.plain ? 'grayscale(1)' : undefined } }, entry.icon)
                     : h('span', { className: 'yxsl-raildot', style: { '--tag': entry.tint } });
                   const commit = entry => {
-                    if (entry.key !== '__all') setTidy(false);
                     setFilter(entry.active && entry.key !== '__all'
                       ? { ids: [], mode: 'any', untagged: false }
                       : previewOf(entry.key));
@@ -790,7 +819,8 @@ window.__ModuleLoader__.load({
                     return () => { if (typeof off === 'function') off(); viewRef.current = null; };
                   }, [viewHandle]);
                   const view = viewRef.current;
-                  const tidyOn = useSource(tidy) && !f.untagged && f.ids.length === 0 && !!view;
+                  // 筛选只改变可见会话；排序账本仍按全量计算，不能写入过滤后的子集。
+                  const tidyOn = useSource(tidy) && !!view;
                   const pinned = React.useMemo(() => new Set(catalog.pinned || []), [catalog.pinned]);
                   const workspaceOf = catalog.workspaceOf || {};
                   const waiting = React.useMemo(() => {
@@ -861,7 +891,7 @@ window.__ModuleLoader__.load({
                     const same = cur.orderBy === TIDY_ORDER && keys.every(key => JSON.stringify(cur.sessionOrderByAccount[key] ?? []) === JSON.stringify(account[key]));
                     if (same) return;
                     view.store.set({ ...cur, orderBy: TIDY_ORDER, sessionOrderByAccount: account });
-                  }, [view, tidyOn, catalog.items, catalog.pinned, catalog.workspaceOf, state.tags, state.assignments, state.snoozes, runningKey, rawSnapshot, f]);
+                  }, [view, tidyOn, catalog.items, catalog.pinned, catalog.workspaceOf, state.tags, state.assignments, state.snoozes, runningKey, rawSnapshot]);
                   // 适时演算：最近一个解锁时刻一到就立刻重拉快照重排，不等下一轮 5 秒轮询。
                   React.useEffect(() => {
                     const at = nextUnlock(state.snoozes);
@@ -920,23 +950,40 @@ window.__ModuleLoader__.load({
         ctx.effect(() => {
           const style = document.createElement('style'); style.textContent = css; document.head.append(style);
           let queued = false;
-          const touched = new Set();
+          const touched = new Map();
+          const clearColor = title => {
+            title.classList.remove('yxsl-title-color', 'yxsl-title-variant');
+            for (const key of ['--yxsl-color', '--yxsl-hue', '--yxsl-chroma']) title.style.removeProperty(key);
+          };
           function scan() {
             queued = false;
             if (!alive) return;
             const state = data.getSnapshot();
+            const selectedTagId = followTarget(hover.getSnapshot() || filter.getSnapshot());
             for (const row of document.querySelectorAll('[data-row-key^="session:"]')) {
               const id = row.getAttribute('data-row-key').slice(8), ids = new Set(idsFor(state, id));
-              const tags = state.tags.filter(tag => ids.has(tag.id));
+              const selected = selectedTagId && ids.has(selectedTagId) && state.tags.find(tag => tag.id === selectedTagId && showColor(tag));
+              const tag = titleTag(state.tags.filter(tag => ids.has(tag.id)), selectedTagId);
               const title = row.querySelector(':scope > span:nth-of-type(2)');
-              row.classList.remove('yxsl-row-tint'); row.style.removeProperty('--yxsl-wash');
-              if (title && tags.length && state.appearance !== 'marks') {
-                title.classList.add('yxsl-title-color'); title.style.setProperty('--yxsl-color', tone(tags[0].color)); touched.add(row);
-              } else if (touched.has(row)) {
-                title?.classList.remove('yxsl-title-color'); title?.style.removeProperty('--yxsl-color'); touched.delete(row);
+              const previous = touched.get(row);
+              if (previous && (previous !== title || !tag || state.appearance === 'marks')) {
+                clearColor(previous); touched.delete(row);
+              }
+              if (title && tag && state.appearance !== 'marks') {
+                title.classList.add('yxsl-title-color');
+                title.style.setProperty('--yxsl-color', tone(tag.color));
+                if (selected && !isWaiting(selected)) {
+                  const [hue, chroma] = rowTint(id);
+                  title.style.setProperty('--yxsl-hue', hue);
+                  title.style.setProperty('--yxsl-chroma', chroma);
+                  title.classList.add('yxsl-title-variant');
+                } else {
+                  title.classList.remove('yxsl-title-variant');
+                }
+                touched.set(row, title);
               }
             }
-            for (const row of touched) if (!row.isConnected) touched.delete(row);
+            for (const row of touched.keys()) if (!row.isConnected) touched.delete(row);
             // No public view-options slot in 0.2.2-rc.1. Identify only the native
             // archived-filter menu by its complete three-option semantic signature.
             // No CSS hashes, translated heading guesses, or React fiber traversal.
@@ -954,7 +1001,7 @@ window.__ModuleLoader__.load({
           function schedule() { if (!queued) { queued = true; queueMicrotask(scan); } }
           const observer = new MutationObserver(schedule);
           observer.observe(document.body, { childList: true, subtree: true });
-          const stopData = data.subscribe(schedule);
+          const stopData = data.subscribe(schedule), stopFilter = filter.subscribe(schedule), stopHover = hover.subscribe(schedule);
           scan();
           const wake = () => { if (!document.hidden) void refresh(); };
           window.addEventListener('focus', wake); document.addEventListener('visibilitychange', wake);
@@ -962,14 +1009,10 @@ window.__ModuleLoader__.load({
           const unmountSmartSort = mountSmartSortMenuItem({ updated: '最近更新', manual: '手动', smart: '智能排序' });
           void refresh(); timer = setInterval(wake, 5000);
           return () => {
-            alive = false; ++requestSerial; clearInterval(timer); observer.disconnect(); stopData(); unmountSmartSort();
+            alive = false; ++requestSerial; clearInterval(timer); observer.disconnect(); stopData(); stopFilter(); stopHover(); unmountSmartSort();
             window.removeEventListener('focus', wake); document.removeEventListener('visibilitychange', wake);
             style.remove();
-            for (const row of touched) {
-              row.classList.remove('yxsl-row-tint'); row.style.removeProperty('--yxsl-wash');
-              const title = row.querySelector(':scope > span:nth-of-type(2)');
-              title?.classList.remove('yxsl-title-color'); title?.style.removeProperty('--yxsl-color');
-            }
+            for (const title of touched.values()) clearColor(title);
           };
         });
       }

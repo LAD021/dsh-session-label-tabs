@@ -41,6 +41,21 @@ test('create 带图标', () => {
   assert.equal(next.tags.find(t => t.id === 't9').icon, '⚑');
 });
 
+test('标签的两个显示开关独立保存，改名改色时不重置关联', () => {
+  const initial = base();
+  const grouped = reduce(initial, { op: 'update', id: 't1', name: '实验', color: '#AF52DE', showInSidebar: true, showColor: false });
+  const recolored = reduce(grouped, { op: 'update', id: 't1', name: '实验', color: '#60A5FA' });
+  assert.deepEqual(recolored.tags[0], { id: 't1', name: '实验', icon: '', color: '#60A5FA', showInSidebar: true, showColor: false });
+  assert.deepEqual(recolored.assignments, initial.assignments);
+  const colorOnly = reduce(recolored, { op: 'create', name: '仅着色', color: '#F87171', showInSidebar: false, showColor: true }, () => 't4');
+  assert.equal(colorOnly.tags[3].showInSidebar, false);
+  assert.equal(colorOnly.tags[3].showColor, true);
+  assert.throws(() => reduce(initial, { op: 'style', id: 't1', showColor: 'false' }), /布尔值/);
+  assert.throws(() => reduce(initial, { op: 'style', id: 't3', showInSidebar: false }), /等待中/);
+  assert.throws(() => reduce(initial, { op: 'update', id: 't3', name: '换名', color: '#60A5FA' }), /等待中/);
+  assert.throws(() => reduce(grouped, { op: 'update', id: 't1', name: '实验', color: '#60A5FA', expected: { name: '实验', color: '#AF52DE', showColor: true } }), /其他窗口/);
+});
+
 test('snooze / unsnooze：写进 snoozes，解除时搬进 released', () => {
   const until = Date.now() + 3600000;
   const snoozed = reduce(base(), { op: 'snooze', sessionId: 'session-a', until });

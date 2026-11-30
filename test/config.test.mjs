@@ -76,6 +76,25 @@ test('同样的配置内容只应用一次', async () => {
   assert.equal(applyConfig(store, file), false, '同一内容不应重复应用');
 });
 
+test('旧版本读过的配置仍能应用新开关，等待中不受影响', async () => {
+  const store = fakeStore();
+  const file = join(await mkdtemp(join(tmpdir(), 'labels-config-')), 'labels.config.json');
+  const raw = JSON.stringify({ style: {
+    '等待中': { showColor: false, showInSidebar: false },
+    '小任务': { showColor: false, showInSidebar: true },
+    '实验主线': { showInSidebar: false, showColor: true },
+  } });
+  const { createHash } = await import('node:crypto');
+  store.mutate({ op: 'config', hash: createHash('sha1').update(raw).digest('hex') });
+  await writeFile(file, raw, 'utf8');
+  assert.equal(applyConfig(store, file), true);
+  const [waiting, group, colored] = store.read().tags;
+  assert.deepEqual([waiting.showInSidebar, waiting.showColor], [undefined, undefined]);
+  assert.deepEqual([group.showInSidebar, group.showColor], [true, false]);
+  assert.deepEqual([colored.showInSidebar, colored.showColor], [false, true]);
+  assert.equal(applyConfig(store, file), false);
+});
+
 test('配置里的坏颜色不会打断其它项', async () => {
   const store = fakeStore();
   const dir2 = await mkdtemp(join(tmpdir(), 'labels-config-'));

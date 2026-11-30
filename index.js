@@ -166,7 +166,9 @@ export function applyConfig(store, file) {
   try { config = JSON.parse(raw); }
   catch (error) { console.warn('[session-label-tabs] labels.config.json 解析失败：' + error.message); return false; }
   if (!config || typeof config !== 'object' || Array.isArray(config)) return false;
-  const hash = createHash('sha1').update(raw).digest('hex');
+  // v1.0.0 may have read this file while ignoring the new flags.
+  const hasDisplay = Object.values(config.style ?? {}).some(spec => spec && ['showInSidebar', 'showColor'].some(key => typeof spec[key] === 'boolean'));
+  const hash = createHash('sha1').update(hasDisplay ? 'tag-display-v1:' : '').update(raw).digest('hex');
   if (store.snapshot().config?.hash === hash) return false;
   const byName = new Map(store.snapshot().tags.map(tag => [tag.name.toLocaleLowerCase(), tag]));
   const style = config.style && typeof config.style === 'object' ? config.style : {};
@@ -181,6 +183,10 @@ export function applyConfig(store, file) {
     if (spec.icon !== undefined) {
       try { store.mutate({ op: 'style', id: tag.id, icon: spec.icon }); }
       catch (error) { console.warn('[session-label-tabs] 配置图标被拒绝（' + label + '）：' + error.message); }
+    }
+    if (tag.name !== '等待中') {
+      const display = Object.fromEntries(['showInSidebar', 'showColor'].filter(key => typeof spec[key] === 'boolean').map(key => [key, spec[key]]));
+      if (Object.keys(display).length) store.mutate({ op: 'style', id: tag.id, ...display });
     }
   }
   if (Array.isArray(config.order) && config.order.length) {
