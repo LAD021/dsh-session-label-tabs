@@ -125,8 +125,19 @@ async function tagScenario(browser, url) {
   const fixture = { id: 'tag-sort-test', name: '排序测试', color: '#4ADE80', icon: '▷' };
   const plain = { id: 'tag-group-test', name: '无色分组测试', color: '#F87171', icon: '🔧', showInSidebar: true, showColor: false };
   const hidden = { id: 'tag-hidden-test', name: '隐藏页签测试', color: '#60A5FA', showInSidebar: false, showColor: true };
-  let expected = [];
+  let expected = [], fixtureData;
+  const assigned = new Map();
   await page.route('**/youxia-session-labels/api', async route => {
+    if (route.request().method() === 'POST') {
+      const { op, sessionId, id, enabled } = route.request().postDataJSON();
+      if (op !== 'assign' || !fixtureData || !expected.includes(sessionId) || ![fixture.id, plain.id, hidden.id].includes(id)) return route.abort();
+      const tags = new Set(fixtureData.assignments[sessionId]);
+      if (enabled) tags.add(id); else tags.delete(id);
+      fixtureData.assignments[sessionId] = [...tags];
+      assigned.set(sessionId, [...tags]);
+      fixtureData.revision++;
+      return route.fulfill({ json: fixtureData });
+    }
     if (route.request().method() !== 'GET') return route.abort();
     const response = await route.fetch(), data = await response.json();
     if (!expected.length && data.sessions?.ready) {
@@ -140,6 +151,9 @@ async function tagScenario(browser, url) {
     data.tags.unshift(plain, hidden, fixture);
     data.appearance = 'tint';
     if (expected.length) data.assignments[expected.at(-1)] = [plain.id];
+    for (const [id, tags] of assigned) data.assignments[id] = tags;
+    if (fixtureData) data.revision = Math.max(data.revision, fixtureData.revision);
+    fixtureData = data;
     await route.fulfill({ response, json: data });
   });
   const sidebar = page.locator('.yxsl-shellbody');
@@ -189,6 +203,27 @@ async function tagScenario(browser, url) {
     const plainRow = sidebar.locator('[data-row-key="session:' + expected.at(-1) + '"]');
     await plainRow.waitFor();
     check('无色分组仍可过滤，不染标题也不退出智能排序', (await plainRow.locator('.yxsl-title-color').count()) === 0 && (await mode()) === 'yxsl-smart-sort');
+    const picker = page.locator('.yxsl-tagpicker');
+    const button = plainRow.locator('.yxsl-row-action');
+    await plainRow.hover();
+    await button.click({ timeout: 5000 });
+    await picker.waitFor({ timeout: 5000 });
+    const item = name => picker.getByRole('menuitemcheckbox', { name, exact: true });
+    await item(fixture.name).click({ timeout: 5000 });
+    await picker.getByRole('menuitemcheckbox', { name: fixture.name, checked: true }).waitFor({ timeout: 5000 });
+    await item(hidden.name).click({ timeout: 5000 });
+    await picker.getByRole('menuitemcheckbox', { name: hidden.name, checked: true }).waitFor({ timeout: 5000 });
+    await item(fixture.name).click({ timeout: 5000 });
+    await picker.getByRole('menuitemcheckbox', { name: fixture.name, checked: false }).waitFor({ timeout: 5000 });
+    check('开一次浮层可连续加两个标签、取消一个', (assigned.get(expected.at(-1)) || []).join() === [plain.id, hidden.id].join());
+    await page.getByRole('menuitem', { name: '完成', exact: true }).click({ timeout: 5000 });
+    await picker.waitFor({ state: 'hidden', timeout: 5000 });
+    await plainRow.click({ button: 'right', timeout: 5000 });
+    await page.getByRole('menuitem', { name: '标签', exact: true }).click({ timeout: 5000 });
+    await picker.getByRole('menuitemcheckbox', { name: hidden.name, checked: true }).waitFor({ timeout: 5000 });
+    await page.keyboard.press('Escape');
+    await picker.waitFor({ state: 'hidden', timeout: 5000 });
+    check('完成和 Esc 能关闭；右键重开保留已勾选标签', true);
   } finally { await context.close(); }
 }
 

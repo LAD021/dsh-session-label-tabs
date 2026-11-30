@@ -609,17 +609,24 @@ window.__ModuleLoader__.load({
               ctx.contextMenus.open({ kind: NS, value: { sessionId, displayTitle } }, { x: rect.left, y: rect.bottom });
             } }, h(TagIcon, { size: 14 }));
         }
-        function tagActions(sessionId) {
-          const state = data.getSnapshot(), status = ui.getSnapshot(), tags = idsFor(state, sessionId);
-          return [
-            ...state.tags.map(tag => ({ id: tag.id, label: `${tags.includes(tag.id) ? '✓  ' : ''}${tag.name}`,
-              ...(showColor(tag) ? { icon: { key: `${NS}.color`, src: tone(tag.color) } } : {}), disabled: status.pending,
-              run: async () => { await mutate({ op: 'assign', sessionId, id: tag.id, enabled: !tags.includes(tag.id) }); } })),
-            { id: 'create', label: '＋ 新建标签…', separatorBefore: !!state.tags.length, disabled: status.loading || status.pending,
-              run: () => openModal({ kind: 'create', sessionId }) },
-            ...(tags.length ? [{ id: 'clear', label: '清除此会话标签', disabled: status.pending,
-              run: async () => { await mutate({ op: 'clear', sessionId }); } }] : [])
-          ];
+        function TagPicker({ target }) {
+          const { sessionId } = target.value;
+          const state = useSource(data), status = useSource(ui), tags = idsFor(state, sessionId);
+          return h('div', { className: 'yxsl yxsl-filter yxsl-tagpicker', 'aria-label': '修改会话标签' },
+            h('div', { className: 'yxsl-filterlabel' }, '可多选 · 每次修改立即保存'),
+            h('div', { className: 'yxsl-filterlist' }, ...state.tags.map(tag => {
+              const checked = tags.includes(tag.id);
+              return h('button', { key: tag.id, type: 'button', role: 'menuitemcheckbox',
+                className: 'yxsl-filteritem', 'aria-checked': checked, 'aria-disabled': status.pending,
+                onClick: event => {
+                  event.stopPropagation();
+                  const current = idsFor(data.getSnapshot(), sessionId);
+                  void mutate({ op: 'assign', sessionId, id: tag.id, enabled: !current.includes(tag.id) });
+                } },
+                h('span', { className: 'yxsl-filtericon' }, showColor(tag) ? h(TagIcon, { size: 14, color: tone(tag.color), filled: true }) : null),
+                h('span', { className: 'yxsl-grow' }, tag.name),
+                h('span', { className: 'yxsl-filtercheck', 'aria-hidden': true }, checked ? '✓' : ''));
+            })));
         }
         function Hover({ sessionId }) {
           const state = useSource(data);
@@ -673,15 +680,29 @@ window.__ModuleLoader__.load({
         put('sidebar.workspaces.session.row.action', TagButton, { order: 300 });
         put('shell.overlay', Overlay);
         ctx.effect(() => ctx.contextMenus.register({
-          id: NS, target: 'session', order: 10000, observe: () => [data, ui],
-          resolve: ({ sessionId }) => [{ id: 'tags', label: '标签', icon: { key: NS }, separatorBefore: true,
-            afterContent: true, children: tagActions(sessionId) }]
+          id: NS, target: 'session', order: 10000,
+          resolve: ({ sessionId, displayTitle }) => [{ id: 'tags', label: '标签', icon: { key: NS }, separatorBefore: true,
+            afterContent: true, run: () => {
+              const row = document.querySelector('[data-row-key="session:' + CSS.escape(sessionId) + '"]');
+              const rect = row?.getBoundingClientRect();
+              ctx.contextMenus.open({ kind: NS, value: { sessionId, displayTitle } },
+                { x: rect?.right ?? 12, y: rect?.top ?? 12 });
+            } }]
         }));
-        // A plugin-owned target lets the shared native popup show tags directly,
-        // without resolving unrelated session actions or nesting a submenu.
+        // Custom checkbox rows do not go through the native single-select action.
+        put('contextMenu.content', TagPicker, { key: NS });
         ctx.effect(() => ctx.contextMenus.register({
           id: NS, target: NS, order: 10000, observe: () => [data, ui],
-          resolve: ({ sessionId }) => tagActions(sessionId)
+          resolve: ({ sessionId }) => {
+            const status = ui.getSnapshot();
+            return [
+              { id: 'create', label: '＋ 新建标签…', afterContent: true, separatorBefore: true, disabled: status.loading || status.pending,
+                run: () => openModal({ kind: 'create', sessionId }) },
+              ...(idsFor(data.getSnapshot(), sessionId).length ? [{ id: 'clear', label: '清除此会话标签', afterContent: true, disabled: status.pending,
+                run: async () => { await mutate({ op: 'clear', sessionId }); } }] : []),
+              { id: 'done', label: '完成', afterContent: true, run: () => {} },
+            ];
+          }
         }));
         put('contextMenu.icon', TagIcon, { key: NS });
         put('contextMenu.icon', ({ icon }) => h(TagIcon, { filled: true, color: /^#[\dA-F]{6}$/i.test(icon.src || '') ? icon.src : 'currentColor' }), { key: `${NS}.color` });
