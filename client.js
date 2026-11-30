@@ -210,6 +210,20 @@ window.__ModuleLoader__.load({
       h('path', { d: 'M3 3h8l10 10-8 8L3 11Z' }),
       h('circle', { cx: 7.5, cy: 7.5, r: 1.2, fill: filled ? 'var(--dsw-specific-menu,#fff)' : color, stroke: 'none' }));
     }
+    const pickerSymbols = new Map([
+      ['一直跑主线', ['play', '#4ADE80']], ['一直跑次线', ['play', '#38BDF8']],
+      ['深度思考主线', ['brain', '#A78BFA']], ['深度思考支线', ['brain', '#FBBF24']],
+    ]);
+    function PickerTagIcon({ tag }) {
+      const symbol = pickerSymbols.get(tag.name);
+      if (!symbol) return showColor(tag) ? h(TagIcon, { size: 14, color: tone(tag.color), filled: true }) : null;
+      const [shape, color] = symbol;
+      const play = shape === 'play';
+      return h('svg', { width: 14, height: 14, viewBox: '0 0 24 24', style: { color },
+        fill: play ? 'currentColor' : 'none', stroke: play ? 'none' : 'currentColor',
+        strokeWidth: 1.9, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true },
+        h('path', { d: play ? 'M6 3.5 21 12 6 20.5Z' : 'M12 5a3 3 0 0 0-5.9-.8A4 4 0 0 0 3 9.5a4 4 0 0 0 .5 6 3.6 3.6 0 0 0 4.2 4 2.3 2.3 0 0 0 4.3-1V5Zm0 0a3 3 0 0 1 5.9-.8A4 4 0 0 1 21 9.5a4 4 0 0 1-.5 6 3.6 3.6 0 0 1-4.2 4 2.3 2.3 0 0 1-4.3-1M6.5 9a3 3 0 0 1 3 3m-5 4a3 3 0 0 1 2.5-1.4M17.5 9a3 3 0 0 0-3 3m5 4a3 3 0 0 0-2.5-1.4' }));
+    }
     function source(initial) {
       let value = initial;
       const listeners = new Set();
@@ -235,12 +249,12 @@ window.__ModuleLoader__.load({
 .yxsl-row-action{flex:none;display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;margin:-4px;border:0;border-radius:var(--dsw-radius-xs);padding:0;background:transparent;cursor:pointer;color:var(--dsw-alias-label-tertiary)}.yxsl-row-action:focus-visible{outline-offset:-2px}@media (hover:hover){.yxsl-row-action:hover{color:var(--dsw-alias-label-primary)}}
 .yxsl-empty{padding:18px 0;text-align:center;color:var(--dsw-alias-label-tertiary,#888)}
 .yxsl-shell{display:flex;align-items:stretch;flex:1 1 auto;width:100%;height:100%;min-width:0;min-height:0}
-.yxsl-rail{position:relative;flex:0 0 26px;width:26px;display:flex;align-items:stretch;background:transparent;z-index:6;transition:flex-basis .12s ease,width .12s ease}
-.yxsl-rail:hover{flex:0 0 150px;width:150px}
-.yxsl-railscroll{flex:0 0 26px;width:26px;display:flex;flex-direction:column;gap:2px;padding:6px 2px;overflow-y:auto;overflow-x:hidden;align-items:center;scrollbar-width:none}
+.yxsl-rail{position:relative;flex:0 0 34px;width:34px;display:flex;align-items:stretch;background:transparent;z-index:6;transition:flex-basis .12s ease,width .12s ease}
+.yxsl-rail:hover{flex:0 0 158px;width:158px}
+.yxsl-railscroll{flex:0 0 34px;width:34px;display:flex;flex-direction:column;gap:2px;padding:6px 2px;overflow-y:auto;overflow-x:hidden;align-items:center;scrollbar-width:none}
 .yxsl-railscroll::-webkit-scrollbar{width:0;height:0}
-.yxsl-railitem{position:relative;display:flex;align-items:center;justify-content:center;width:22px;height:24px;padding:0;border:0;border-radius:6px;background:transparent;color:inherit;flex:none;box-sizing:border-box}
-.yxsl-activity{position:absolute;inset-inline-start:50%;bottom:0;transform:translateX(-50%);display:block;width:12px;height:2px;overflow:hidden;border-radius:1px;background:color-mix(in srgb,currentColor 20%,transparent)}
+.yxsl-railitem{position:relative;display:flex;align-items:center;justify-content:center;width:30px;height:28px;padding:0;border:0;border-radius:6px;background:transparent;color:inherit;flex:none;box-sizing:border-box}
+.yxsl-activity{position:absolute;inset-inline-start:50%;bottom:0;transform:translateX(-50%);display:block;width:20px;height:3px;overflow:hidden;border-radius:1px;background:color-mix(in srgb,currentColor 20%,transparent)}
 .yxsl-activity>span{display:block;height:100%;background:color-mix(in srgb,var(--activity-color) 75%,var(--dsw-alias-label-primary,CanvasText))}
 .yxsl-railitem:hover{background:color-mix(in srgb,currentColor 10%,transparent)}
 .yxsl-railitem.is-on{background:color-mix(in srgb,var(--tag,currentColor) 20%,transparent);box-shadow:inset 2px 0 0 var(--tag,currentColor)}
@@ -622,7 +636,7 @@ window.__ModuleLoader__.load({
                   const current = idsFor(data.getSnapshot(), sessionId);
                   void mutate({ op: 'assign', sessionId, id: tag.id, enabled: !current.includes(tag.id) });
                 } },
-                h('span', { className: 'yxsl-filtericon' }, showColor(tag) ? h(TagIcon, { size: 14, color: tone(tag.color), filled: true }) : null),
+                h('span', { className: 'yxsl-filtericon' }, h(PickerTagIcon, { tag })),
                 h('span', { className: 'yxsl-grow' }, tag.name),
                 h('span', { className: 'yxsl-filtercheck', 'aria-hidden': true }, checked ? '✓' : ''));
             })));

@@ -125,6 +125,10 @@ async function tagScenario(browser, url) {
   const fixture = { id: 'tag-sort-test', name: '排序测试', color: '#4ADE80', icon: '▷' };
   const plain = { id: 'tag-group-test', name: '无色分组测试', color: '#F87171', icon: '🔧', showInSidebar: true, showColor: false };
   const hidden = { id: 'tag-hidden-test', name: '隐藏页签测试', color: '#60A5FA', showInSidebar: false, showColor: true };
+  const pickerTags = [
+    ['一直跑主线', '▷', 'rgb(74, 222, 128)'], ['一直跑次线', '▹', 'rgb(56, 189, 248)'],
+    ['深度思考主线', '◆', 'rgb(167, 139, 250)'], ['深度思考支线', '◇', 'rgb(251, 191, 36)'],
+  ];
   let expected = [], fixtureData;
   const assigned = new Map();
   await page.route('**/youxia-session-labels/api', async route => {
@@ -147,6 +151,9 @@ async function tagScenario(browser, url) {
     for (const [i, id] of expected.entries()) {
       data.sessions.items.find(x => x.sessionId === id).updatedAt = 1000 + i;
       data.assignments[id] = [fixture.id];
+    }
+    for (const [i, [name, icon]] of pickerTags.entries()) {
+      if (!data.tags.some(tag => tag.name === name)) data.tags.push({ id: 'picker-' + i, name, icon, color: '#888888', showColor: false });
     }
     data.tags.unshift(plain, hidden, fixture);
     data.appearance = 'tint';
@@ -176,7 +183,7 @@ async function tagScenario(browser, url) {
         centered: Math.abs((strip.left + strip.right - icon.left - icon.right) / 2) < 0.5, belowIcon: strip.top >= icon.bottom,
         ratio: parseFloat(bar.firstElementChild.style.width), summary: bar.title };
     });
-    check('标签栏保持原宽度和图标居中，只在图标下叠加细横条', geometry.rail === 26 && geometry.button === 22 && geometry.width === 12 && geometry.height === 2 && geometry.centered && geometry.belowIcon && geometry.ratio >= 0 && geometry.ratio <= 100 && geometry.summary.startsWith('正在运行'), JSON.stringify(geometry));
+    check('标签栏加宽到 34px，图标居中，进度条可见范围加大', geometry.rail === 34 && geometry.button === 30 && geometry.width === 20 && geometry.height === 3 && geometry.centered && geometry.belowIcon && geometry.ratio >= 0 && geometry.ratio <= 100 && geometry.summary.startsWith('正在运行'), JSON.stringify(geometry));
     // No real turns or approvals are started: exercise the CSS in the actual rail
     // with a local SVG fixture. The adapter test covers status-driven mounting.
     const glyph = tag.locator('.yxsl-railglyph');
@@ -214,6 +221,16 @@ async function tagScenario(browser, url) {
     await button.click({ timeout: 5000 });
     await picker.waitFor({ timeout: 5000 });
     const item = name => picker.getByRole('menuitemcheckbox', { name, exact: true });
+    const symbols = await Promise.all(pickerTags.map(async ([name, original, color]) => {
+      const svg = await item(name).locator('.yxsl-filtericon svg').evaluate(el => ({
+        shape: el.querySelector('path').getAttribute('d'), color: getComputedStyle(el).color,
+        size: [el.getBoundingClientRect().width, el.getBoundingClientRect().height],
+      }), undefined, { timeout: 5000 });
+      const railGlyph = await page.locator('.yxsl-railitem[title="' + name + '"] .yxsl-railicon').textContent({ timeout: 5000 });
+      return { ...svg, matches: svg.color === color && svg.size.join() === '14,14' && railGlyph === original };
+    }));
+    check('两对等尺寸彩色图标只在会话弹层显示，侧栏图标不变', symbols.every(item => item.matches) &&
+      symbols[0].shape === symbols[1].shape && symbols[2].shape === symbols[3].shape && symbols[0].shape !== symbols[2].shape);
     await item(fixture.name).click({ timeout: 5000 });
     await picker.getByRole('menuitemcheckbox', { name: fixture.name, checked: true }).waitFor({ timeout: 5000 });
     await item(hidden.name).click({ timeout: 5000 });
