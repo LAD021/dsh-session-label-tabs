@@ -126,8 +126,8 @@ async function tagScenario(browser, url) {
   const plain = { id: 'tag-group-test', name: '无色分组测试', color: '#F87171', icon: '🔧', showInSidebar: true, showColor: false };
   const hidden = { id: 'tag-hidden-test', name: '隐藏页签测试', color: '#60A5FA', showInSidebar: false, showColor: true };
   const pickerTags = [
-    ['一直跑主线', '▷', 'rgb(74, 222, 128)'], ['一直跑次线', '▹', 'rgb(56, 189, 248)'],
-    ['深度思考主线', '◆', 'rgb(167, 139, 250)'], ['深度思考支线', '◇', 'rgb(251, 191, 36)'],
+    ['一直跑', '▶', '#4ADE80', 'rgb(74, 222, 128)'],
+    ['深度思考', '🧠', '#A78BFA', 'rgb(167, 139, 250)'],
   ];
   let expected = [], fixtureData;
   const assigned = new Map();
@@ -152,8 +152,10 @@ async function tagScenario(browser, url) {
       data.sessions.items.find(x => x.sessionId === id).updatedAt = 1000 + i;
       data.assignments[id] = [fixture.id];
     }
-    for (const [i, [name, icon]] of pickerTags.entries()) {
-      if (!data.tags.some(tag => tag.name === name)) data.tags.push({ id: 'picker-' + i, name, icon, color: '#888888', showColor: false });
+    for (const [i, [name, icon, color]] of pickerTags.entries()) {
+      let tag = data.tags.find(tag => tag.name === name);
+      if (!tag) data.tags.push(tag = { id: 'picker-' + i, name });
+      Object.assign(tag, { icon, color, showInSidebar: true, showColor: false });
     }
     data.tags.unshift(plain, hidden, fixture);
     data.appearance = 'tint';
@@ -221,16 +223,17 @@ async function tagScenario(browser, url) {
     await button.click({ timeout: 5000 });
     await picker.waitFor({ timeout: 5000 });
     const item = name => picker.getByRole('menuitemcheckbox', { name, exact: true });
-    const symbols = await Promise.all(pickerTags.map(async ([name, original, color]) => {
+    const symbols = await Promise.all(pickerTags.map(async ([name, , , color]) => {
       const svg = await item(name).locator('.yxsl-filtericon svg').evaluate(el => ({
         shape: el.querySelector('path').getAttribute('d'), color: getComputedStyle(el).color,
         size: [el.getBoundingClientRect().width, el.getBoundingClientRect().height],
       }), undefined, { timeout: 5000 });
-      const railGlyph = await page.locator('.yxsl-railitem[title="' + name + '"] .yxsl-railicon').textContent({ timeout: 5000 });
-      return { ...svg, matches: svg.color === color && svg.size.join() === '22,22' && railGlyph === original };
+      const rail = await page.locator('.yxsl-railitem[title="' + name + '"] .yxsl-tag-symbol').evaluate(el => ({
+        shape: el.querySelector('path').getAttribute('d'), color: getComputedStyle(el).color, size: el.getBoundingClientRect().width,
+      }), undefined, { timeout: 5000 });
+      return { ...svg, matches: svg.color === color && svg.size.join() === '22,22' && rail.shape === svg.shape && rail.color === color && rail.size === 14 };
     }));
-    check('会话弹层显示同形同尺寸的 22px 播放键与大脑，侧栏图标不变', symbols.every(item => item.matches) &&
-      symbols[0].shape === symbols[1].shape && symbols[2].shape === symbols[3].shape && symbols[0].shape !== symbols[2].shape);
+    check('一直跑和深度思考在侧栏与会话弹层分别显示播放键和大脑', symbols.every(item => item.matches) && symbols[0].shape !== symbols[1].shape);
     await item(fixture.name).click({ timeout: 5000 });
     await picker.getByRole('menuitemcheckbox', { name: fixture.name, checked: true }).waitFor({ timeout: 5000 });
     await item(hidden.name).click({ timeout: 5000 });

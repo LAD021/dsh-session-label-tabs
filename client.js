@@ -210,19 +210,18 @@ window.__ModuleLoader__.load({
       h('path', { d: 'M3 3h8l10 10-8 8L3 11Z' }),
       h('circle', { cx: 7.5, cy: 7.5, r: 1.2, fill: filled ? 'var(--dsw-specific-menu,#fff)' : color, stroke: 'none' }));
     }
-    const pickerSymbols = new Map([
-      ['一直跑主线', ['play', '#4ADE80']], ['一直跑次线', ['play', '#38BDF8']],
-      ['深度思考主线', ['brain', '#A78BFA']], ['深度思考支线', ['brain', '#FBBF24']],
-    ]);
-    function PickerTagIcon({ tag }) {
-      const symbol = pickerSymbols.get(tag.name);
-      if (!symbol) return showColor(tag) ? h(TagIcon, { size: 14, color: tone(tag.color), filled: true }) : null;
-      const [shape, color] = symbol;
+    const tagSymbol = icon => icon === '▶' ? 'play' : icon === '🧠' ? 'brain' : undefined;
+    function TagSymbol({ shape, color, size }) {
       const play = shape === 'play';
-      return h('svg', { className: 'yxsl-picker-symbol', width: 22, height: 22, viewBox: '0 0 24 24', style: { color },
+      return h('svg', { className: 'yxsl-tag-symbol', width: size, height: size, viewBox: '0 0 24 24', style: { color },
         fill: play ? 'currentColor' : 'none', stroke: play ? 'none' : 'currentColor',
         strokeWidth: 1.9, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true },
         h('path', { d: play ? 'M6 3.5 21 12 6 20.5Z' : 'M12 5a3 3 0 0 0-5.9-.8A4 4 0 0 0 3 9.5a4 4 0 0 0 .5 6 3.6 3.6 0 0 0 4.2 4 2.3 2.3 0 0 0 4.3-1V5Zm0 0a3 3 0 0 1 5.9-.8A4 4 0 0 1 21 9.5a4 4 0 0 1-.5 6 3.6 3.6 0 0 1-4.2 4 2.3 2.3 0 0 1-4.3-1M6.5 9a3 3 0 0 1 3 3m-5 4a3 3 0 0 1 2.5-1.4M17.5 9a3 3 0 0 0-3 3m5 4a3 3 0 0 0-2.5-1.4' }));
+    }
+    function PickerTagIcon({ tag }) {
+      const shape = tagSymbol(tag.icon);
+      if (shape) return h(TagSymbol, { shape, size: 22, color: tone(tag.color) });
+      return showColor(tag) ? h(TagIcon, { size: 14, color: tone(tag.color), filled: true }) : null;
     }
     function source(initial) {
       let value = initial;
@@ -241,7 +240,7 @@ window.__ModuleLoader__.load({
 .yxsl-chip{border:0;border-radius:5px;padding:3px 7px;display:inline-flex;align-items:center;gap:5px;background:color-mix(in srgb,var(--tag) 12%,transparent);color:var(--dsw-alias-label-primary,inherit);max-width:100%;overflow:hidden}.yxsl-chip span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.yxsl-hover{display:flex;flex-wrap:wrap;gap:6px}.yxsl-hover .yxsl-chip{padding:1px 6px;gap:4px;font-size:12px;line-height:16px;color:#fff}
 .yxsl-settings{max-width:760px;font-size:13px;line-height:1.5}.yxsl-lead{display:flex;flex-direction:column;gap:4px;margin:0 0 4px}.yxsl-actions{display:flex;padding-top:12px}.yxsl-card{padding:4px 0 0}.yxsl-field{display:flex;flex-direction:column;gap:6px;padding:12px 0;border-bottom:0.5px solid var(--dsw-alias-border-l2,#8883)}.yxsl-fieldhead{display:flex;align-items:center;gap:8px}.yxsl-label{flex:1;min-width:0;font-size:13px;font-weight:500;line-height:1.5}.yxsl-tagrow{display:flex;align-items:center;gap:8px;padding:10px 0;border-bottom:0.5px solid var(--dsw-alias-border-l2,#8882)}.yxsl-tagrow:last-child{border-bottom:0}.yxsl-order{display:inline-flex}.yxsl-order button{width:24px;height:24px;padding:0}.yxsl button.yxsl-count,.yxsl span.yxsl-count{border:0;background:none;padding:0;font-size:12px;line-height:1.5;font-weight:400;color:var(--dsw-alias-label-tertiary,#888);opacity:1;text-align:left}.yxsl button.yxsl-unlink{width:22px;height:22px;padding:0;display:inline-flex;align-items:center;justify-content:center;line-height:0;flex:none;color:var(--dsw-alias-label-tertiary,#888)}.yxsl-sessions{display:flex;flex-direction:column;padding:2px 0 8px}.yxsl-session{display:flex;align-items:center;gap:8px;min-width:0;padding:6px 0}.yxsl-session b{font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.yxsl-mark{flex:none;border-radius:4px;padding:0 5px;font-size:11px;line-height:18px;color:var(--dsw-alias-label-secondary,#666);background:var(--dsw-alias-bg-layer-4,#8881)}
 .yxsl-backdrop{position:fixed;inset:0;z-index:2200;background:#0004;display:grid;place-items:center;padding:20px}.yxsl-dialog{background:var(--dsw-specific-menu,#fff);color:var(--dsw-alias-label-primary,#222);border:1px solid var(--dsw-alias-border-l1,#8884);border-radius:16px;padding:22px;width:min(440px,100%);max-height:85vh;overflow:auto;box-shadow:0 20px 80px #0004;font-size:13px;line-height:1.5}.yxsl-dialog h2{font-size:15px;font-weight:600;margin:0}.yxsl-error{color:var(--dsw-alias-label-error,#e44848);font-size:12px;line-height:1.5;white-space:pre-wrap}.yxsl-danger{color:var(--dsw-alias-label-error,#e44848)!important}
-.yxsl-filter{padding:0;font-size:13px;line-height:20px;font-weight:400;color:var(--dsw-alias-label-primary)}.yxsl-filter:before{content:'';display:block;height:.5px;margin:3px 8px;background:var(--dsw-alias-border-l2,#8883)}.yxsl-filterlabel,.yxsl-filterhint{padding:3px 8px;font-size:11px;line-height:15px;font-weight:400;color:var(--dsw-alias-label-tertiary,#888)}.yxsl-filterhint{margin:0}.yxsl-filterlist{max-height:210px;overflow:auto;display:flex;flex-direction:column}.yxsl-filteritem{border:0;background:transparent;text-align:left;display:flex;align-items:center;gap:6px;width:100%;min-height:30px;padding:4px 8px;border-radius:var(--dsw-radius-md,8px);font-size:13px;line-height:20px;font-weight:400}.yxsl-filteritem:hover,.yxsl-filteritem:focus-visible{background:var(--dsw-alias-interactive-bg-hover,#8882);outline:none}.yxsl-filtericon,.yxsl-filtercheck{display:inline-flex;flex:none;width:14px;height:14px;align-items:center;justify-content:center}.yxsl-tagpicker .yxsl-filtericon{width:22px;height:22px}.yxsl-picker-symbol{flex:none}.yxsl-filtercheck{margin-inline-start:auto}.yxsl-filter select{height:30px;font-size:13px;line-height:20px}
+.yxsl-filter{padding:0;font-size:13px;line-height:20px;font-weight:400;color:var(--dsw-alias-label-primary)}.yxsl-filter:before{content:'';display:block;height:.5px;margin:3px 8px;background:var(--dsw-alias-border-l2,#8883)}.yxsl-filterlabel,.yxsl-filterhint{padding:3px 8px;font-size:11px;line-height:15px;font-weight:400;color:var(--dsw-alias-label-tertiary,#888)}.yxsl-filterhint{margin:0}.yxsl-filterlist{max-height:210px;overflow:auto;display:flex;flex-direction:column}.yxsl-filteritem{border:0;background:transparent;text-align:left;display:flex;align-items:center;gap:6px;width:100%;min-height:30px;padding:4px 8px;border-radius:var(--dsw-radius-md,8px);font-size:13px;line-height:20px;font-weight:400}.yxsl-filteritem:hover,.yxsl-filteritem:focus-visible{background:var(--dsw-alias-interactive-bg-hover,#8882);outline:none}.yxsl-filtericon,.yxsl-filtercheck{display:inline-flex;flex:none;width:14px;height:14px;align-items:center;justify-content:center}.yxsl-tagpicker .yxsl-filtericon{width:22px;height:22px}.yxsl-tag-symbol{display:block;flex:none}.yxsl-filtercheck{margin-inline-start:auto}.yxsl-filter select{height:30px;font-size:13px;line-height:20px}
 .yxsl-marks{display:inline-flex;gap:3px;align-items:center;flex:none}.yxsl-snooze{flex:none;display:inline-flex;align-items:center;gap:3px;height:16px;padding:0 5px 0 4px;border-radius:5px;background:color-mix(in srgb,var(--dsw-alias-label-tertiary,#8e8e93) 14%,transparent);color:var(--dsw-alias-label-tertiary,#8e8e93);font-size:10px;line-height:16px;white-space:nowrap}.yxsl-snooze-time{font-weight:500;font-variant-numeric:tabular-nums;color:var(--dsw-alias-label-secondary,#c7c7cc)}.yxsl-released{display:inline-flex;margin-left:4px;color:#FBBF24;vertical-align:middle}[data-row-key^="session:"]:has([data-yxsl-snooze]) [class*="timestamp"]{display:none}.yxsl-title-color{color:var(--yxsl-color)!important}
 @supports (color: color-mix(in oklab, oklch(from red l c calc(h + 20)), black)) {
   .yxsl-title-color.yxsl-title-variant{color:color-mix(in oklab,var(--dsw-alias-label-primary,CanvasText) 60%,oklch(from var(--yxsl-color) l calc(c * var(--yxsl-chroma)) calc(h + var(--yxsl-hue))))!important}
@@ -804,8 +803,10 @@ window.__ModuleLoader__.load({
                   let plainIndex = 0;
                   for (const tag of [...sidebarTags.filter(showColor), ...sidebarTags.filter(tag => !showColor(tag))]) {
                     const plain = !showColor(tag);
-                    const activityColor = plain ? activityColors[plainIndex++ % activityColors.length] : tone(tag.color);
-                    entries.push({ key: tag.id, name: tag.name, tint: tagTone(tag), activityColor, icon: tag.icon || '', plain, active: oneOn(tag.id) });
+                    const fallback = plain ? activityColors[plainIndex++ % activityColors.length] : tone(tag.color);
+                    const shape = tagSymbol(tag.icon);
+                    const activityColor = shape ? tone(tag.color) : fallback;
+                    entries.push({ key: tag.id, name: tag.name, tint: tagTone(tag), activityColor, shape, icon: tag.icon || '', plain, active: oneOn(tag.id) });
                   }
                   const accessibleName = entry => {
                     const waiting = counts.get(entry.key)?.waiting || 0;
@@ -814,7 +815,7 @@ window.__ModuleLoader__.load({
                   const glyph = entry => {
                     const { running = 0, waiting = 0 } = counts.get(entry.key) || {};
                     return h('span', { className: 'yxsl-railglyph', 'aria-hidden': true, title: running || waiting ? accessibleName(entry) : undefined },
-                      entry.icon
+                      entry.shape ? h(TagSymbol, { shape: entry.shape, size: 14, color: entry.activityColor }) : entry.icon
                         ? h('span', { className: 'yxsl-railicon', style: { color: entry.tint, filter: entry.plain ? 'grayscale(1)' : undefined } }, entry.icon)
                         : h('span', { className: 'yxsl-raildot', style: { '--tag': entry.tint } }),
                       running > 0 && h('svg', { className: 'yxsl-running-ring', width: 16, height: 20, viewBox: '0 0 16 20' },
