@@ -129,7 +129,7 @@ async function tagScenario(browser, url) {
     ['一直跑', '▶', '#4ADE80', 'rgb(74, 222, 128)'],
     ['深度思考', '🧠', '#A78BFA', 'rgb(167, 139, 250)'],
   ];
-  let expected = [], fixtureData;
+  let expected = [], fixtureData, assignDelay = 0;
   const assigned = new Map();
   await page.route('**/youxia-session-labels/api', async route => {
     if (route.request().method() === 'POST') {
@@ -140,6 +140,8 @@ async function tagScenario(browser, url) {
       fixtureData.assignments[sessionId] = [...tags];
       assigned.set(sessionId, [...tags]);
       fixtureData.revision++;
+      // 人为拖慢服务端：标签勾选必须当场变，不能等这次往返。
+      if (assignDelay) await new Promise(resolve => setTimeout(resolve, assignDelay));
       return route.fulfill({ json: fixtureData });
     }
     if (route.request().method() !== 'GET') return route.abort();
@@ -223,6 +225,22 @@ async function tagScenario(browser, url) {
     await button.click({ timeout: 5000 });
     await picker.waitFor({ timeout: 5000 });
     const item = name => picker.getByRole('menuitemcheckbox', { name, exact: true });
+    const checkedOf = name => item(name).evaluate(el => el.getAttribute('aria-checked'));
+    assignDelay = 1500;
+    const started = Date.now();
+    await item(hidden.name).click({ timeout: 5000 });
+    const instant = await checkedOf(hidden.name);
+    const elapsed = Date.now() - started;
+    assignDelay = 0;
+    check('勾选标签当场生效，不等服务端往返', instant === 'true' && elapsed < 600, elapsed + 'ms；服务端故意延迟 1500ms');
+    // 服务端回来以后勾还必须还在（乐观叠加被真实结果接管，不能弹回去）。
+    await page.waitForFunction(name => [...document.querySelectorAll('.yxsl-tagpicker [role="menuitemcheckbox"]')]
+      .some(el => (el.textContent || '').includes(name) && el.getAttribute('aria-checked') === 'true'), hidden.name, { timeout: 10000 });
+    check('服务端返回后勾选状态保持', true, '叠加已由服务端结果接管');
+    // 还原：把这次测试勾上去的标签取消，后续断言仍从原始状态开始。
+    await item(hidden.name).click({ timeout: 5000 });
+    await page.waitForFunction(name => [...document.querySelectorAll('.yxsl-tagpicker [role="menuitemcheckbox"]')]
+      .some(el => (el.textContent || '').includes(name) && el.getAttribute('aria-checked') === 'false'), hidden.name, { timeout: 10000 });
     const icons = await picker.getByRole('menuitemcheckbox').evaluateAll(rows => rows.map(row => {
       const slot = row.querySelector('.yxsl-filtericon');
       return !!slot?.querySelector('svg, .yxsl-tag-glyph');

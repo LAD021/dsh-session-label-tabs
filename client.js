@@ -230,7 +230,7 @@ window.__ModuleLoader__.load({
       let value = initial;
       const listeners = new Set();
       return { getSnapshot: () => value, subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); },
-        set(next) { value = next; for (const fn of listeners) fn(); } };
+        set(next) { if (next === value) return; value = next; for (const fn of listeners) fn(); } };
     }
     const css = `
 .yxsl{font:inherit;color:var(--dsw-alias-label-primary,inherit);box-sizing:border-box}.yxsl *{box-sizing:border-box}
@@ -299,9 +299,28 @@ window.__ModuleLoader__.load({
           if (Object.keys(patch).some(key => previous[key] !== patch[key])) ui.set({ ...previous, ...patch });
         };
         const useSource = s => React.useSyncExternalStore(s.subscribe, s.getSnapshot, s.getSnapshot);
+        /**
+         * 打标签的点击要立刻看得见：先把这次改动叠在上一次服务端快照上渲染，
+         * 请求回来后再用服务端结果覆盖。pending 里的改动在合并时重放，
+         * 所以连点多个标签不会出现「勾一下又弹回去」。
+         */
+        let serverState = EMPTY;
+        const pendingAssigns = new Map();
+        const assignKey = (sessionId, id) => sessionId + '\u0000' + id;
+        function applyOverlay(state) {
+          if (!pendingAssigns.size) return state;
+          const assignments = { ...state.assignments };
+          for (const { sessionId, id, enabled } of pendingAssigns.values()) {
+            const tags = new Set(own(assignments, sessionId) ? assignments[sessionId] : []);
+            if (enabled) tags.add(id); else tags.delete(id);
+            if (tags.size) assignments[sessionId] = [...tags]; else delete assignments[sessionId];
+          }
+          return { ...state, assignments };
+        }
         function setData(next) {
-          if (!alive || next.revision <= data.getSnapshot().revision) return;
-          data.set(next);
+          if (!alive || next.revision <= serverState.revision) return;
+          serverState = next;
+          data.set(applyOverlay(next));
           const f = filter.getSnapshot(), ids = f.ids.filter(id => next.tags.some(tag => tag.id === id));
           if (ids.length !== f.ids.length) setFilter({ ...f, ids });
         }
@@ -438,10 +457,36 @@ window.__ModuleLoader__.load({
             .finally(() => { reading = undefined; });
           return reading;
         }
+        /**
+         * 打标签不再排队等上一个请求：每次点击立刻叠加上去渲染，请求带着本次改动本身。
+         * 旧实现里 pending 会把第二次点击直接丢掉，连点几个标签要等前一个往返。
+         */
+        async function assign(sessionId, id, enabled) {
+          const key = assignKey(sessionId, id);
+          pendingAssigns.set(key, { sessionId, id, enabled });
+          data.set(applyOverlay(serverState));
+          const serial = ++requestSerial;
+          try {
+            const value = await api({ op: 'assign', sessionId, id, enabled });
+            if (!alive) return false;
+            if (serial === requestSerial) setData(value);
+            else { serverState = value.revision > serverState.revision ? value : serverState; data.set(applyOverlay(serverState)); }
+            return true;
+          } catch (error) {
+            if (alive) { ctx.contextMenus.notify(`会话标签：${error.message}`, false); data.set(applyOverlay(serverState)); }
+            return false;
+          } finally {
+            const current = pendingAssigns.get(key);
+            if (current && current.enabled === enabled) pendingAssigns.delete(key);
+            if (alive && pendingAssigns.size === 0) data.set(applyOverlay(serverState));
+          }
+        }
         async function mutate(command) {
           if (ui.getSnapshot().pending) return false;
           updateUI({ pending: true, error: '' });
           ++requestSerial;
+          // 标签级的改动（新建/改名/删除/显示开关）会换掉 tags，本地叠加也必须先失效。
+          pendingAssigns.clear();
           try { const value = await api(command); if (alive) { setData(value); if (value.sessions) sessions.set(value.sessions); } return true; }
           catch (error) { if (alive) { updateUI({ error: error.message }); ctx.contextMenus.notify(`会话标签：${error.message}`, false); } return false; }
           finally { if (alive) updateUI({ pending: false, loading: false }); }
@@ -567,7 +612,7 @@ window.__ModuleLoader__.load({
                       : h('button', { type: 'button', className: 'yxsl-open yxsl-grow', title: '打开会话', onClick: () => openSession(row.id, close) }, row.title),
                     row.state !== 'active' && h('span', { className: 'yxsl-mark' }, row.state === 'deleted' ? '已删除' : '已归档'),
                     h('span', { className: 'yxsl-muted' }, [when(row.updatedAt), row.workspace].filter(Boolean).join(' · ')),
-                    h('button', { className: 'yxsl-btn yxsl-unlink', title: '取消关联', 'aria-label': '取消关联', disabled: status.pending, onClick: () => mutate({ op: 'assign', sessionId: row.id, id: tag.id, enabled: false }) },
+                    h('button', { className: 'yxsl-btn yxsl-unlink', title: '取消关联', 'aria-label': '取消关联', onClick: () => assign(row.id, tag.id, false) },
                       h('svg', { width: 11, height: 11, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.8, strokeLinecap: 'round', 'aria-hidden': true },
                         h('path', { d: 'M6 6l12 12M18 6L6 18' })))))));
               })),
@@ -636,7 +681,7 @@ window.__ModuleLoader__.load({
                 onClick: event => {
                   event.stopPropagation();
                   const current = idsFor(data.getSnapshot(), sessionId);
-                  void mutate({ op: 'assign', sessionId, id: tag.id, enabled: !current.includes(tag.id) });
+                  void assign(sessionId, tag.id, !current.includes(tag.id));
                 } },
                 h('span', { className: 'yxsl-filtericon' }, h(TagListIcon, { tag, size: 22 })),
                 h('span', { className: 'yxsl-grow' }, tag.name),
@@ -1084,14 +1129,23 @@ window.__ModuleLoader__.load({
           observer.observe(document.body, { childList: true, subtree: true });
           const stopData = data.subscribe(schedule), stopFilter = filter.subscribe(schedule), stopHover = hover.subscribe(schedule);
           scan();
-          const wake = () => { if (!document.hidden) void refresh(); };
-          window.addEventListener('focus', wake); document.addEventListener('visibilitychange', wake);
+          // 窗口在后台时不再每 5 秒白跑一次；回到前台立刻补一次，状态不会陈旧。
+          let lastAt = 0;
+          const wake = force => {
+            if (document.hidden) return;
+            const now = Date.now();
+            if (!force && now - lastAt < 4500) return;
+            lastAt = now;
+            void refresh();
+          };
+          const onFocus = () => wake(true), onShow = () => { if (!document.hidden) wake(true); };
+          window.addEventListener('focus', onFocus); document.addEventListener('visibilitychange', onShow);
           // 在宿主「排序方式」菜单里挂上「智能排序」。
           const unmountSmartSort = mountSmartSortMenuItem({ updated: '最近更新', manual: '手动', smart: '智能排序' });
-          void refresh(); timer = setInterval(wake, 5000);
+          wake(true); timer = setInterval(() => wake(false), 5000);
           return () => {
             alive = false; ++requestSerial; clearInterval(timer); observer.disconnect(); stopData(); stopFilter(); stopHover(); unmountSmartSort();
-            window.removeEventListener('focus', wake); document.removeEventListener('visibilitychange', wake);
+            window.removeEventListener('focus', onFocus); document.removeEventListener('visibilitychange', onShow);
             style.remove();
             for (const title of touched.values()) clearColor(title);
           };
