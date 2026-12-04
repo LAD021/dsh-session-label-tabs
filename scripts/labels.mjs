@@ -26,7 +26,8 @@ const args = process.argv.slice(2);
 const flag = name => { const i = args.indexOf(name); return i >= 0 ? args.splice(i, 2)[1] : undefined; };
 const bool = name => { const i = args.indexOf(name); if (i < 0) return false; args.splice(i, 1); return true; };
 const json = bool('--json');
-const color = flag('--color'), icon = flag('--icon');
+const color = flag('--color'), icon = flag('--icon'), note = flag('--note');
+const forever = bool('--forever');
 const candidates = candidateUrls({ flagUrl: flag('--url'), env: process.env, home, profile: flag('--profile') });
 
 function token() {
@@ -58,6 +59,7 @@ async function connect() {
     + '。用 --url http://127.0.0.1:<端口> 指定');
 }
 
+const FOREVER = 4102444800000;
 const sid = value => value === 'this' ? (process.env.DSH_SESSION_ID || (() => { throw new Error('DSH_SESSION_ID 未设置'); })()) : value;
 const byName = (state, name) => {
   const hit = state.tags.find(tag => tag.name.toLocaleLowerCase() === name.toLocaleLowerCase());
@@ -136,12 +138,13 @@ async function main() {
     // 「雪藏」：AI 专用。把会话压到某个时间之后再回到正常分组。
     // 支持 +90m / +2h / +3d、当天 14:00（已过则顺延到明天）、ISO 时间。
     const [target, ...when] = rest;
-    if (!target || when.length === 0) throw new Error('用法：snooze <sessionId|this> <+2h | HH:MM | ISO>');
+    if (!target || (!forever && when.length === 0)) throw new Error('用法：snooze <sessionId|this> <+2h | HH:MM | ISO> [--note 原因] | snooze <sessionId|this> --forever [--note 原因]');
     const sessionId = sid(target);
-    const until = parseWhen(when.join(' '));
+    const until = forever ? FOREVER : parseWhen(when.join(' '));
     await connect();
     const r = await call('POST', { op: 'snooze', sessionId, until });
-    console.log('已雪藏到 ' + new Date(r.snoozes[sessionId]).toLocaleString('zh-CN', { hour12: false }));
+    if (note) await call('POST', { op: 'note', sessionId, text: note });
+    console.log(forever ? '已永久压制 ' + sessionId : '已雪藏到 ' + new Date(r.snoozes[sessionId]).toLocaleString('zh-CN', { hour12: false }));
   } else if (cmd === 'unsnooze') {
     const [target] = rest;
     if (!target) throw new Error('用法：unsnooze <sessionId|this>');

@@ -69,6 +69,13 @@ test('模块 id 与 package.json name 一致', async () => {
   const pkg = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'));
   assert.match(pkg.name, /^dsh-/);
 });
+test('countable 把被压制的会话排除在统计之外', async () => {
+  const module = await load();
+  assert.equal(typeof module.countable, 'function', 'countable 必须导出');
+  const now = 1_000_000;
+  assert.deepEqual([...module.countable(['a', 'b', 'c'], { b: now + 1000, c: 4102444800000 }, now)], ['a']);
+});
+
 test('followTarget 只认单标签筛选', async () => {
   const module = await load();
   assert.equal(module.followTarget({ ids: ['a'], mode: 'any', untagged: false }), 'a');

@@ -76,14 +76,28 @@ window.__ModuleLoader__.load({
     }
 
     /** 最近一个解锁时刻；没有雪藏中的会话返回 0。用来定时重算。 */
+    /**
+     * 进统计的会话：被压制（雪藏／永久压制）的不算，它们只是先放着。
+     * 侧栏照样显示它们，只是不进进度条的分母。
+     */
+    function countable(visible, snoozes, now = Date.now()) {
+      const held = activeSnoozes(snoozes, now);
+      return [...visible].filter(id => !held.has(id));
+    }
+
+    /** 永久压制的标记时刻：与 store 的 FOREVER 一致（2145 年才到，等同永不自动解除）。 */
+    const FOREVER = 4102444800000;
+    const isForever = until => Number(until) >= FOREVER;
+
     function nextUnlock(snoozes, now = Date.now()) {
       let at = 0;
-      for (const until of activeSnoozes(snoozes, now).values()) if (!at || until < at) at = until;
+      for (const until of activeSnoozes(snoozes, now).values()) if (!isForever(until) && (!at || until < at)) at = until;
       return at;
     }
 
     /** 解锁时间的两段：当天 day 为空串，跨天是「M/D 」；time 是 HH:MM。行上的胶囊分开渲染这两段。 */
     function unlockParts(until) {
+      if (isForever(until)) return { day: '', time: '永久', forever: true };
       const when = new Date(until), pad = value => String(value).padStart(2, '0');
       const now = new Date();
       const sameDay = when.getFullYear() === now.getFullYear() && when.getMonth() === now.getMonth() && when.getDate() === now.getDate();
@@ -92,6 +106,7 @@ window.__ModuleLoader__.load({
 
     /** 解封时间的文字形式（提示、无障碍标签用）：当天「（HH:MM 解锁）」，跨天「（M/D HH:MM 解锁）」。 */
     function unlockLabel(until) {
+      if (isForever(until)) return '（永久压制）';
       const { day, time } = unlockParts(until);
       return `（${day}${time} 解锁）`;
     }
@@ -279,7 +294,7 @@ window.__ModuleLoader__.load({
 `;
     return {
       // Exposed pure helpers permit regression tests without a browser or private APIs.
-      matches, filterSnapshot, protectOrder, filterSearch, sessionRows, followTarget, freshSessions, rankSessions, rankPinned, runningIds, RUNNING_GRACE_MS, activeSnoozes, nextUnlock, unlockParts, unlockLabel,
+      matches, filterSnapshot, protectOrder, filterSearch, sessionRows, followTarget, freshSessions, rankSessions, rankPinned, runningIds, RUNNING_GRACE_MS, activeSnoozes, nextUnlock, unlockParts, unlockLabel, countable,
       inject: ['slots', 'contextMenus', 'uiWorkspace'],
       apply(ctx) {
         let alive = true, reading, requestSerial = 0, timer;
@@ -632,6 +647,8 @@ window.__ModuleLoader__.load({
           // 被雪藏（snooze）的会话：行上的相对时间换成括号里的解锁时间（官方的时间元素由样式藏起来），到点自动恢复。
           const until = Number(state.snoozes?.[sessionId]);
           const held = until > Date.now();
+          // 压制原因：AI 写的一句话，只在悬浮时显示，不占行宽。
+          const note = held ? String(state.notes?.[sessionId] || '') : '';
           // 刚解除雪藏、用户还没回话：时间后面挂一个小图标；上次发言时间晚于解除时刻就消失。
           const since = Number(state.released?.[sessionId]);
           const updatedAt = Number(catalog.items?.find(item => item.sessionId === sessionId)?.updatedAt || 0);
@@ -642,14 +659,14 @@ window.__ModuleLoader__.load({
             shown.length > 0 && h('span', { className: 'yxsl-marks', title: label, 'aria-label': `标签：${label}` },
               ...shown.map(tag => h(TagIcon, { key: tag.id, size: 12, color: tagTone(tag), filled: true }))),
             // 雪藏中：小胶囊 = 小锁 + 时间（加粗等宽）+「解锁」；跨天时前面带日期。
-            held && h('span', { className: 'yxsl-snooze', 'data-yxsl-snooze': sessionId, title: `已雪藏${unlockLabel(until)}；在这个会话里说话也会立刻解除`, 'aria-label': unlockLabel(until) },
+            held && h('span', { className: 'yxsl-snooze', 'data-yxsl-snooze': sessionId, title: (isForever(until) ? '永久压制' : '已雪藏') + unlockLabel(until) + (note ? '：' + note : '') + '；在这个会话里说话也会立刻解除', 'aria-label': (isForever(until) ? '永久压制' : unlockLabel(until)) },
               h('svg', { width: 11, height: 11, viewBox: '0 0 16 16', 'aria-hidden': 'true', style: { display: 'block', flex: 'none' } },
                 h('path', { d: 'M5.6 6.6V5.3a2.4 2.4 0 0 1 4.8 0v1.3', fill: 'none', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round' }),
                 h('path', { d: 'M4.2 6.6h7.6c.9 0 1.6.7 1.6 1.6v3.6c0 .9-.7 1.6-1.6 1.6H4.2c-.9 0-1.6-.7-1.6-1.6V8.2c0-.9.7-1.6 1.6-1.6zm3.8 1.5a.9.9 0 0 0-.5 1.7v.9a.5.5 0 0 0 1 0v-.9a.9.9 0 0 0-.5-1.7z', fillRule: 'evenodd' })),
               (() => { const { day, time } = unlockParts(until); return [
                 day && h('span', { className: 'yxsl-snooze-day' }, day),
                 h('span', { className: 'yxsl-snooze-time' }, time),
-                h('span', { className: 'yxsl-snooze-word' }, '解锁'),
+                h('span', { className: 'yxsl-snooze-word' }, isForever(until) ? '压制' : '解锁'),
               ]; })()),
             justReleased && h('span', { className: 'yxsl-released', 'data-yxsl-released': sessionId, title: '刚解除雪藏，还没有你的反馈', 'aria-label': '刚解除雪藏，还没有你的反馈' },
               // 实心的对话气泡（「该你回话了」）：12px 下比细线条的箭头清楚。
@@ -811,6 +828,8 @@ window.__ModuleLoader__.load({
                       : { ids: [key], mode: 'any', untagged: false };
                   // 只用宿主按口径算出来的 visible 集合：绑定工作区 + 未归档 + 非子智能体 + 有标题。
                   const visible = React.useMemo(() => new Set(catalog.visible || []), [catalog.visible]);
+                  // 被压制（雪藏／永久压制）的会话照常显示在列表里，但不进统计：
+                  // 分母混进「先放着」的会话，进度条就没有意义了。
                   const counts = React.useMemo(() => {
                     const map = new Map();
                     const add = (key, running, waiting) => {
@@ -820,7 +839,7 @@ window.__ModuleLoader__.load({
                       if (running) count.running++;
                       if (waiting) count.waiting++;
                     };
-                    for (const id of visible) {
+                    for (const id of countable(visible, state.snoozes)) {
                       const status = statuses?.get(id);
                       const running = (status?.running ?? live?.[id]?.running) === true;
                       const waiting = !!status?.pendingInteraction;
@@ -830,11 +849,13 @@ window.__ModuleLoader__.load({
                       else for (const tag of new Set(tags)) add(tag, running, waiting);
                     }
                     return map;
-                  }, [state.assignments, visible, live, statuses]);
+                  }, [state.assignments, state.snoozes, visible, live, statuses]);
                   const activityFor = key => {
                     const { total = 0, running = 0 } = counts.get(key) || {};
                     const percent = total ? 100 * running / total : 0;
-                    const summary = total ? '正在运行 ' + running + '/' + total + '（' + Math.round(percent) + '%）' : '暂无会话';
+                    const muted = activeSnoozes(state.snoozes).size;
+                    const summary = (total ? '正在运行 ' + running + '/' + total + '（' + Math.round(percent) + '%）' : '暂无会话')
+                      + (muted ? '，已压制 ' + muted + ' 条不计入' : '');
                     return { percent, summary };
                   };
                   const activity = entry => {

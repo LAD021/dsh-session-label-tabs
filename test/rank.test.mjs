@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { rankSessions, rankPinned, runningIds, RUNNING_GRACE_MS, activeSnoozes, nextUnlock, unlockLabel } from '../lib/rank.js';
+import { rankSessions, rankPinned, runningIds, RUNNING_GRACE_MS, activeSnoozes, nextUnlock, unlockLabel, FOREVER, countable } from '../lib/rank.js';
 
 const item = (sessionId, updatedAt, blank = false) => ({ sessionId, updatedAt, blank });
 const NOW = 1_000_000;
@@ -18,6 +18,22 @@ test('单列表：没在跑的（旧→新）→ 正在跑 → 被雪藏（先�
   // hold-early 最新但先解锁，所以排在 hold-late 前：被雪藏的按解锁时间，不按活跃时间。
   // 正在跑的（spin）沉到普通段末尾：一旦在运行就往下排。
   assert.deepEqual(out, ['rest-old', 'me', 'rest-new', 'spin', 'hold-early', 'hold-late', 'wait-old', 'wait-new']);
+});
+
+test('永久压制：显示「永久」，不参与定时解锁，但仍沉在雪藏段', () => {
+  assert.equal(unlockLabel(FOREVER), '（永久压制）');
+  assert.equal(nextUnlock({ a: FOREVER }, 1), 0, '永久压制不该定时唤醒');
+  assert.equal(nextUnlock({ a: FOREVER, b: 5 }, 1), 5);
+  const out = rankSessions({ items: [item('a', 100), item('b', 200)], snoozes: { a: FOREVER }, now: 1 });
+  assert.deepEqual(out, ['b', 'a'], '被压制的沉到雪藏段');
+});
+
+test('被压制的会话不进进度条统计，但仍在侧栏里', () => {
+  const visible = ['a', 'b', 'c'];
+  const kept = [...countable(visible, { b: NOW + 1000, c: FOREVER }, NOW)];
+  assert.deepEqual(kept, ['a'], '定时的和永久的都排除');
+  assert.deepEqual([...countable(visible, {}, NOW)], ['a', 'b', 'c'], '没压制的一个都不少');
+  assert.deepEqual([...countable(visible, { b: NOW - 1 }, NOW)], ['a', 'b', 'c'], '过期的不再排除');
 });
 
 test('段内越久没动越靠上；停在等你回答上的会话不置顶、照常按时间排；回合进行中算正在跑（沉底）', () => {

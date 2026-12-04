@@ -74,6 +74,21 @@ async function start() {
   };
 }
 
+test('永久压制与压制原因：经真实 HTTP 处理器落库并回读', async t => {
+  const host = await start(); t.after(() => host.stop());
+  const until = 4102444800000;
+  const held = await host.api({ op: 'snooze', sessionId: A, until });
+  assert.equal(held.snoozes[A], until, '永久压制存成永远到不了的时刻');
+  const noted = await host.api({ op: 'note', sessionId: A, text: '等评审' });
+  assert.equal(noted.notes[A], '等评审');
+  const again = await host.api();
+  assert.equal(again.snoozes[A], until, '回读仍然是永久，不会自己解锁');
+  const cleared = await host.api({ op: 'unsnooze', sessionId: A });
+  assert.equal(cleared.snoozes[A], undefined);
+  const noNote = await host.api({ op: 'note', sessionId: A, text: '' });
+  assert.equal(noNote.notes[A], undefined, '空串删掉原因');
+});
+
 test('快照：没打标签的会话也在 items 里', async t => {
   const host = await start(); t.after(() => host.stop());
   const tag = (await host.api({ op: 'create', name: '等待中', color: '#E5CECD' })).tags.find(item => item.name === '等待中');

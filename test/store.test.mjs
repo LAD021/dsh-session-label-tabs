@@ -1,7 +1,7 @@
 // 标签存储的纯函数测试：不需要 DSH、不需要 SQLite。
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { reduce, emptyState, releaseDue, isUserPrompt } from '../lib/store.js';
+import { reduce, emptyState, releaseDue, isUserPrompt, FOREVER } from '../lib/store.js';
 
 const base = () => ({ ...emptyState(), tags: [
   { id: 't1', name: '实验主线', color: '#AF52DE', icon: '' },
@@ -63,6 +63,17 @@ test('snooze / unsnooze：写进 snoozes，解除时搬进 released', () => {
   const cleared = reduce(snoozed, { op: 'unsnooze', sessionId: 'session-a' });
   assert.deepEqual(cleared.snoozes, {});
   assert.equal(typeof cleared.released['session-a'], 'number');
+});
+
+test('永久压制：FOREVER 不自动解锁，原因单独存，解除时一起清', () => {
+  const held = reduce(base(), { op: 'snooze', sessionId: 'session-a', until: FOREVER });
+  assert.equal(held.snoozes['session-a'], FOREVER);
+  // 时间过得再久也不会被当成到期：releaseDue 只放行「until 不大于 now」的。
+  assert.equal(releaseDue(held, FOREVER - 1), held);
+  const noted = reduce(held, { op: 'note', sessionId: 'session-a', text: '等着，别动' });
+  assert.deepEqual(noted.notes, { 'session-a': '等着，别动' });
+  const cleared = reduce(noted, { op: 'note', sessionId: 'session-a', text: '' });
+  assert.deepEqual(cleared.notes, {});
 });
 
 test('snooze 拒绝过去的时间', () => {
