@@ -10,7 +10,7 @@
  *   node scripts/labels.mjs remove <标签名>
  *   node scripts/labels.mjs rename <sessionId|this> <新标题>
  *   node scripts/labels.mjs archive|unarchive <sessionId|this>
- *   node scripts/labels.mjs snooze <sessionId|this> <+2h | HH:MM | ISO>
+ *   node scripts/labels.mjs snooze <sessionId|this> [<明天 | 明天 14:00 | +2h | HH:MM | ISO>]
  *   node scripts/labels.mjs unsnooze <sessionId|this>
  * 找服务：--url > 环境变量 DSH_WEB_URL（dsh 会话里的工具自带）> 宿主落盘的
  * ~/.dsh/session-labels/web-<profile>.json（--profile 指定；默认优先 desktop）。
@@ -20,6 +20,7 @@ import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { candidateUrls, pickSessions, sessionRows, formatRows } from '../lib/cli.js';
+import { parseWhen, nextCutoff, DAY_CUTOFF_HOUR } from '../lib/when.js';
 
 const home = process.env.DSH_HOME || join(homedir(), '.dsh');
 const args = process.argv.slice(2);
@@ -60,6 +61,8 @@ async function connect() {
 }
 
 const FOREVER = 4102444800000;
+/** 雪藏没写原因时挂上的默认提示词：分界线是每天凌晨 4 点。 */
+const DEFAULT_NOTE = '分界：每天 04:00（四点前算前一天），到点自动解除';
 const sid = value => value === 'this' ? (process.env.DSH_SESSION_ID || (() => { throw new Error('DSH_SESSION_ID 未设置'); })()) : value;
 const byName = (state, name) => {
   const hit = state.tags.find(tag => tag.name.toLocaleLowerCase() === name.toLocaleLowerCase());
@@ -67,27 +70,6 @@ const byName = (state, name) => {
   return hit;
 };
 
-/** 解析「多久之后」：+90m / +2h / +3d / 14:00 / ISO。 */
-function parseWhen(text) {
-  const raw = String(text).trim();
-  const relative = /^\+(\d+(?:\.\d+)?)\s*([mhd])$/i.exec(raw);
-  if (relative) {
-    const amount = Number(relative[1]);
-    const unit = relative[2].toLowerCase();
-    const ms = unit === 'm' ? amount * 60000 : unit === 'h' ? amount * 3600000 : amount * 86400000;
-    return Date.now() + ms;
-  }
-  const clock = /^(\d{1,2}):(\d{2})$/.exec(raw);
-  if (clock) {
-    const now = new Date();
-    const when = new Date(now.getFullYear(), now.getMonth(), now.getDate(), Number(clock[1]), Number(clock[2]), 0, 0);
-    if (when.getTime() <= now.getTime()) when.setDate(when.getDate() + 1);
-    return when.getTime();
-  }
-  const parsed = Date.parse(raw);
-  if (!Number.isNaN(parsed)) return parsed;
-  throw new Error('看不懂的时间：' + raw + '（支持 +90m / +2h / +3d / 14:00 / ISO）');
-}
 
 async function main() {
   const [cmd, ...rest] = args;
@@ -136,15 +118,23 @@ async function main() {
     console.log((archived ? '已归档 ' : '已取消归档 ') + sid(target) + '（当前归档总数 ' + (r.archivedSessionIds?.length ?? '?') + '）');
   } else if (cmd === 'snooze') {
     // 「雪藏」：AI 专用。把会话压到某个时间之后再回到正常分组。
-    // 支持 +90m / +2h / +3d、当天 14:00（已过则顺延到明天）、ISO 时间。
+    // 分界线是**每天凌晨 4 点**：四点前还算昨天。不给时间就压到下一个 04:00。
+    // 也认 明天 / 后天 / 明天 14:00 / +90m / +2h / +3d / 14:00 / ISO。
     const [target, ...when] = rest;
-    if (!target || (!forever && when.length === 0)) throw new Error('用法：snooze <sessionId|this> <+2h | HH:MM | ISO> [--note 原因] | snooze <sessionId|this> --forever [--note 原因]');
+    if (!target) throw new Error('用法：snooze <sessionId|this> [明天 | 明天 14:00 | +2h | HH:MM | ISO] [--note 原因] | snooze <sessionId|this> --forever [--note 原因]');
     const sessionId = sid(target);
     const until = forever ? FOREVER : parseWhen(when.join(' '));
     await connect();
     const r = await call('POST', { op: 'snooze', sessionId, until });
-    if (note) await call('POST', { op: 'note', sessionId, text: note });
-    console.log(forever ? '已永久压制 ' + sessionId : '已雪藏到 ' + new Date(r.snoozes[sessionId]).toLocaleString('zh-CN', { hour12: false }));
+    // 始终写一条原因：没指定就用默认提示词，悬浮时能看到分界规则。
+    // 旧宿主还没有 note 这个操作（返回 400），这时只提示一句，不能让雪藏本身失败。
+    try { await call('POST', { op: 'note', sessionId, text: note || DEFAULT_NOTE }); }
+    catch (error) { console.warn('（原因未写入，宿主还不支持 note：重启 DSH 后生效）'); }
+    if (forever) console.log('已永久压制 ' + sessionId);
+    else {
+      const at = new Date(r.snoozes[sessionId]);
+      console.log('已雪藏到 ' + at.toLocaleString('zh-CN', { hour12: false }) + '（分界：每天 ' + DAY_CUTOFF_HOUR + ':00，下一个分界 ' + new Date(nextCutoff()).toLocaleString('zh-CN', { hour12: false }) + '）');
+    }
   } else if (cmd === 'unsnooze') {
     const [target] = rest;
     if (!target) throw new Error('用法：unsnooze <sessionId|this>');
@@ -158,7 +148,7 @@ async function main() {
     await call('POST', { op: 'remove', id: byName(state, name).id });
     console.log('已删除标签 ' + name);
   } else {
-    console.log('用法：find [关键词] [--json] | list | tag <sessionId|this> <标签名...> | untag <sessionId|this> <标签名...> | create <名> [--color] [--icon] | remove <名> | rename <sessionId|this> <新标题> | archive <sessionId|this> | unarchive <sessionId|this> | snooze <sessionId|this> <+2h | HH:MM | ISO> | unsnooze <sessionId|this>');
+    console.log('用法：find [关键词] [--json] | list | tag <sessionId|this> <标签名...> | untag <sessionId|this> <标签名...> | create <名> [--color] [--icon] | remove <名> | rename <sessionId|this> <新标题> | archive <sessionId|this> | unarchive <sessionId|this> | snooze <sessionId|this> [明天 | 明天 14:00 | +2h | HH:MM | ISO] [--forever] [--note 原因]（默认压到下一个 04:00） | unsnooze <sessionId|this>');
   }
 }
 
