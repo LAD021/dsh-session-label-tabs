@@ -84,15 +84,47 @@ test('followTarget 只认单标签筛选', async () => {
   assert.equal(module.followTarget({ ids: ['a', 'b'], mode: 'any', untagged: false }), null, '多标签不跟');
 });
 
-test('freshSessions 只返回比上一轮新出现的 id', async () => {
+test('autoTags：新会话默认带「一直跑」，开了自动跟随再追加当前标签', async () => {
   const module = await load();
+  assert.equal(module.DEFAULT_TAG, '一直跑');
+  const wait = { id: 'wait', name: '等待中' }, run = { id: 'run', name: '一直跑' }, fix = { id: 'fix', name: '维护' };
+  const all = { ids: [], mode: 'any', untagged: false };
+  const onWait = { ids: ['wait'], mode: 'any', untagged: false };
+  const onRun = { ids: ['run'], mode: 'any', untagged: false };
+  const onBoth = { ids: ['wait', 'fix'], mode: 'any', untagged: false };
+  // vm 沙箱里造出来的数组原型不同，只把标签名摊平到本域再比较。
+  const names = (tags, following, filter) => [...module.autoTags(tags, following, filter)].map(tag => tag.name);
+  assert.deepEqual(names([wait, run, fix], false, all), ['一直跑'], '不在标签页签下也带默认标签');
+  assert.deepEqual(names([wait, run, fix], false, onWait), ['一直跑'], '开关关着：停在别的标签下也不追加');
+  assert.deepEqual(names([wait, run, fix], true, onWait), ['一直跑', '等待中'], '开关开着：默认标签在前，当前标签在后');
+  assert.deepEqual(names([wait, run, fix], true, onRun), ['一直跑'], '当前标签就是默认标签时不重复');
+  assert.deepEqual(names([wait, run, fix], true, onBoth), ['一直跑'], '多标签筛选不追加');
+  assert.deepEqual(names([wait, fix], true, { ids: ['fix'], mode: 'any', untagged: false }), ['维护'], '库里没有默认标签就只按跟随走');
+  assert.deepEqual(names([], true, onWait), [], '标签还没读回来：什么都不打');
+});
+
+test('newSessions：新出现且空白或刚建的算新会话；老的空白会话第一次被用到也算', async () => {
+  const module = await load();
+  const now = 1_000_000_000;
   // vm 沙箱里造出来的数组原型不同，先摊平到本域再比较。
-  const fresh = (seen, ids) => [...module.freshSessions(seen, ids)];
-  assert.deepEqual(fresh(new Set(['a', 'b']), ['a', 'b']), []);
-  assert.deepEqual(fresh(new Set(['a', 'b']), ['a', 'b', 'c']), ['c']);
-  assert.deepEqual(fresh(new Set(), ['x']), ['x']);
-  assert.deepEqual(fresh(null, ['x']), [], '没有基准集合时不瞎标');
-  assert.deepEqual(fresh(new Set(['a']), undefined), []);
+  const run = (known, ids, byId) => { const r = module.newSessions(known, ids, byId, now); return { fresh: [...r.fresh], firstUse: [...r.firstUse], seen: [...r.next.seen], blank: [...r.next.blank] }; };
+  const entry = (blank, age) => ({ blank, updatedAt: now - age });
+  // 还没有基准：什么都不打，只记下见过谁、谁还空白
+  const first = run(null, ['old', 'used'], { old: entry(true, 5 * 86400000), used: entry(false, 5 * 86400000) });
+  assert.deepEqual(first, { fresh: [], firstUse: [], seen: ['old', 'used'], blank: ['old'] });
+  const known = module.newSessions(null, ['old', 'used'], { old: entry(true, 5 * 86400000), used: entry(false, 5 * 86400000) }, now).next;
+  // 新出现：空白的算，刚建的算，很久以前的（比如工作区被重新登记）不算
+  assert.deepEqual(run(known, ['old', 'used', 'newBlank'], { old: entry(true, 1), used: entry(false, 1), newBlank: entry(true, 1) }).fresh, ['newBlank']);
+  assert.deepEqual(run(known, ['old', 'used', 'newUsed'], { old: entry(true, 1), used: entry(false, 1), newUsed: entry(false, 30_000) }).fresh, ['newUsed']);
+  assert.deepEqual(run(known, ['old', 'used', 'stale'], { old: entry(true, 1), used: entry(false, 1), stale: entry(false, 86400000) }).fresh, []);
+  // 第一次被用到：上一轮还空白、这一轮不空白、而且是刚刚用的
+  assert.deepEqual(run(known, ['old', 'used'], { old: entry(false, 2_000), used: entry(false, 1) }).firstUse, ['old']);
+  assert.deepEqual(run(known, ['old', 'used'], { old: entry(false, 86400000), used: entry(false, 1) }).firstUse, [], '旧的会话记录姗姗来迟，不算被用');
+  assert.deepEqual(run(known, ['old', 'used'], { old: entry(true, 1), used: entry(false, 1) }).firstUse, [], '还空白就不算');
+  assert.deepEqual(run(known, ['used'], { used: entry(false, 1) }).firstUse, [], '会话已经不在列表里就不算');
+  // 用过之后就不再空白，下一轮不会重复报
+  const after = run(known, ['old', 'used'], { old: entry(false, 2_000), used: entry(false, 1) });
+  assert.deepEqual(after.blank, []);
 });
 
 test('客户端导出的排序模块能跑（内联自 lib/rank.js，行为测试在 rank.test.mjs）', async () => {

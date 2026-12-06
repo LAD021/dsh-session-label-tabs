@@ -45,11 +45,29 @@ window.__ModuleLoader__.load({
     const titleTag = (tags, selectedId) => tags.find(tag => tag.id === selectedId && showColor(tag)) || tags.find(showColor);
     // 新会话自动跟随当前标签：只有单标签筛选才有唯一目标；多选 / 未打标 / 全部不跟。
     const followTarget = filter => (!filter.untagged && filter.ids.length === 1) ? filter.ids[0] : null;
-    // 比对「上一轮见过的 id」，返回这一轮新出现的会话 id。
-    function freshSessions(seen, ids) {
-      // 不写 instanceof Set：客户端和测试跑在不同 realm，跨域 Set 认不出来。
-      if (!Array.isArray(ids) || typeof seen?.has !== 'function') return [];
-      return ids.filter(id => !seen.has(id));
+    // 新会话默认带的标签，按名字找，库里没有这个标签就不打。
+    // 用户 2026-12-06：「我所有的新的东西，默认给一个一直跑标签……这样子我就可以方便取消。」
+    const DEFAULT_TAG = '一直跑';
+    // 新会话要自动打上哪些标签：默认标签必带；开了「自动跟随」且停在单个标签下时，再追加那个标签。
+    function autoTags(tags, following, filter) {
+      const out = tags.filter(tag => tag.name === DEFAULT_TAG);
+      const extra = tags.find(tag => tag.id === (following ? followTarget(filter) : null));
+      if (extra && !out.includes(extra)) out.push(extra);
+      return out;
+    }
+    // 刚被用到：更新时间在最近这段时间内。用来区分「第一次被用」和「旧的会话记录姗姗来迟」。
+    const RECENT_MS = 10 * 60 * 1000;
+    // 找出这一轮该打标的新会话。known 是上一轮的 { seen, blank }，null 表示还没有基准。
+    //   fresh     这一轮新出现的，而且是空白的或刚建的；
+    //   firstUse  上一轮还空白、这一轮第一次被用到的——点「新建」常常复用的是早就存在的空白会话，只认「新出现」会漏掉它。
+    // 同时给出下一轮的 { seen, blank }。不写 instanceof Set：客户端和测试跑在不同 realm，跨域 Set 认不出来。
+    function newSessions(known, ids, byId, now) {
+      const blank = id => byId?.[id]?.blank === true;
+      const recent = id => now - Number(byId?.[id]?.updatedAt || 0) < RECENT_MS;
+      const live = new Set(ids);
+      const fresh = known ? ids.filter(id => !known.seen.has(id) && (blank(id) || recent(id))) : [];
+      const firstUse = known ? [...known.blank].filter(id => live.has(id) && !blank(id) && recent(id)) : [];
+      return { fresh, firstUse, next: { seen: new Set(ids), blank: ids.filter(blank) } };
     }
     /* RANK_MODULE_START（由 scripts/build-client.mjs 从 lib/rank.js 生成，不要手改） */
     // 会话排序规则——唯一的一份实现。
@@ -294,7 +312,7 @@ window.__ModuleLoader__.load({
 `;
     return {
       // Exposed pure helpers permit regression tests without a browser or private APIs.
-      matches, filterSnapshot, protectOrder, filterSearch, sessionRows, followTarget, freshSessions, rankSessions, rankPinned, runningIds, RUNNING_GRACE_MS, activeSnoozes, nextUnlock, unlockParts, unlockLabel, countable,
+      matches, filterSnapshot, protectOrder, filterSearch, sessionRows, followTarget, newSessions, DEFAULT_TAG, autoTags, rankSessions, rankPinned, runningIds, RUNNING_GRACE_MS, activeSnoozes, nextUnlock, unlockParts, unlockLabel, countable,
       inject: ['slots', 'contextMenus', 'uiWorkspace'],
       apply(ctx) {
         let alive = true, reading, requestSerial = 0, timer;
@@ -603,9 +621,9 @@ window.__ModuleLoader__.load({
             h('div', { className: 'yxsl-field' },
               h('label', { className: 'yxsl-fieldhead' }, h('span', { className: 'yxsl-label' }, '新会话自动跟随标签'),
                 h('input', { type: 'checkbox', checked: following, onChange: event => setFollow(event.target.checked) })),
-              h('p', { className: 'yxsl-muted' }, following
-                ? '停在某个标签下新建会话时，自动给它打上这个标签（只对单标签筛选生效）。'
-                : '关闭：新建会话不会自动打标。')),
+              h('p', { className: 'yxsl-muted' }, '新会话默认带「' + DEFAULT_TAG + '」标签，不用了在会话上右键取消。' + (following
+                ? '停在某个标签下新建会话时，再追加打上这个标签（只对单标签筛选生效）。'
+                : '关闭时，停在标签下新建会话不追加该标签。'))),
             h('div', { className: 'yxsl-card' }, status.loading ? '读取中…' : !state.tags.length ? h('div', { className: 'yxsl-empty' }, '还没有标签，先创建一个吧。') :
               state.tags.map((tag, index) => {
                 const rows = sessionRows(state.assignments, tag.id, catalog.items, catalog.archived);
@@ -930,27 +948,35 @@ window.__ModuleLoader__.load({
                   // 按标签看的时候不掺已归档的会话：归档的只在"全部"里由原生逻辑处理。
                   const catalog = useSource(sessions);
                   const archived = React.useMemo(() => new Set(catalog.archived || []), [catalog.archived]);
-                  // 新会话自动跟随标签：只认「单标签筛选 + 开关打开」。
+                  // 新会话自动打标：默认带「一直跑」；开了「自动跟随」且停在单个标签下时，再追加那个标签。
                   const following = useSource(follow);
-                  const seenIds = React.useRef(null);
+                  // known：上一轮见过的 id 和其中还空白的；autoTagged：这个客户端自己打过标的会话，用户手动取消后不再补打。
+                  const known = React.useRef(null), autoTagged = React.useRef(new Set());
                   const rawSnapshot = typeof props.useSessions === 'function' ? props.useSessions(value => value) : null;
                   // 官方侧栏的置顶顺序读的是 workspaces 快照里的 pinnedSessionIds（前 → 后）。这里取原始快照，下面换成按规则排好的。
                   const rawWorkspaces = typeof props.useWorkspaces === 'function' ? props.useWorkspaces(value => value) : null;
                   React.useEffect(() => {
                     if (!rawSnapshot || !Array.isArray(rawSnapshot.ids)) return;
-                    if (seenIds.current === null) { seenIds.current = new Set(rawSnapshot.ids); return; }
-                    const fresh = freshSessions(seenIds.current, rawSnapshot.ids);
-                    for (const id of rawSnapshot.ids) seenIds.current.add(id);
-                    if (!fresh.length || !following) return;
-                    const target = followTarget(f);
-                    if (!target) return;
-                    const tag = state.tags.find(item => item.id === target);
-                    if (!tag) return;
-                    for (const id of fresh) {
-                      mutate({ op: 'assign', id: target, sessionId: id, enabled: true })
-                        .then(ok => { if (ok) ctx.contextMenus.notify('新会话已自动打上「' + tag.name + '」'); });
-                    }
-                  }, [rawSnapshot, following, f, state.tags]);
+                    // 官方的会话列表一开始是「空的待加载态」；等列表和标签都读回来再建基准，免得整张列表被当成新会话。
+                    if (!rawSnapshot.ids.length || !state.tags.length || !catalog.ready) return;
+                    const born = newSessions(known.current, rawSnapshot.ids, rawSnapshot.byId, Date.now());
+                    known.current = born.next;
+                    // 第一次被用到的老空白会话：用户已经手动分过类（有别的标签）的就不动，也不追加「自动跟随」的标签。
+                    const plan = [...born.fresh.map(id => [id, true]), ...born.firstUse.filter(id => !idsFor(state, id).length).map(id => [id, false])]
+                      .filter(([id]) => !archived.has(id) && !autoTagged.current.has(id));
+                    if (!plan.length) return;
+                    // mutate 同一时刻只跑一个（上一个没回来就直接放弃），所以这里排队 await，不并发。
+                    void (async () => {
+                      for (const [id, allowFollow] of plan) {
+                        for (const tag of autoTags(state.tags, allowFollow && following, f)) {
+                          const ok = await mutate({ op: 'assign', id: tag.id, sessionId: id, enabled: true });
+                          if (ok) autoTagged.current.add(id);
+                          // 默认标签每次新建都会打，不弹提示；只有「自动跟随」追加的那个才提示。
+                          if (ok && tag.name !== DEFAULT_TAG) ctx.contextMenus.notify('新会话已自动打上「' + tag.name + '」');
+                        }
+                      }
+                    })();
+                  }, [rawSnapshot, following, f, state.tags, state.assignments, catalog.ready]);
                   // 智能排序（规则版）：订阅官方视图存储，把排序值写成自定义项、顺序写进手动账本。
                   // 官方渲染在非「最近更新」时一律读账本；宿主的顺序同步只在「手动排序」下运行，
                   // 所以不需要包组件、掐同步或禁拖拽（拖拽 / 选原生两项会自然退出）。
