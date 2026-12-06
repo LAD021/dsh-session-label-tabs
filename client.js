@@ -305,8 +305,8 @@ window.__ModuleLoader__.load({
         const filter = source({ ids: [], mode: 'any', untagged: false });
         // 悬停时临时套用的筛选：只影响渲染，不写 sessionStorage、不算用户的选择。
         const hover = source(null);
-        // 新会话自动沿用到当前标签：默认开，用户可在设置里关。
-        const follow = source(true);
+        // 新会话自动沿用到当前标签：默认关（2026-12-06 用户口径：新建的会话不要默认给标签，标签由用户自己打），可在设置里打开。
+        const follow = source(false);
         // 智能排序：置顶块和普通段用同一套规则（文件顶部内联的排序模块）。默认关。
         const tidy = source(false);
         const updateUI = patch => {
@@ -350,12 +350,13 @@ window.__ModuleLoader__.load({
           return null;
         }
         function readFollow() {
-          try { const raw = window.localStorage.getItem(NS + ':follow'); return raw === null ? true : raw === '1'; }
-          catch { return true; }
+          // 存储键带 .v2：旧键里存过的「开」不再继承，一律从关开始。
+          try { const raw = window.localStorage.getItem(NS + ':follow.v2'); return raw === null ? false : raw === '1'; }
+          catch { return false; }
         }
         function setFollow(value) {
           follow.set(value);
-          try { window.localStorage.setItem(NS + ':follow', value ? '1' : '0'); } catch { /* private browsing */ }
+          try { window.localStorage.setItem(NS + ':follow.v2', value ? '1' : '0'); } catch { /* private browsing */ }
         }
         function setFilter(next) {
           filter.set(next);
