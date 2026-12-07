@@ -21,7 +21,7 @@ test('单列表：没在跑的（旧→新）→ 正在跑 → 被雪藏（先�
 });
 
 test('永久压制：显示「永久」，不参与定时解锁，但仍沉在雪藏段', () => {
-  assert.equal(unlockLabel(FOREVER), '（永久压制）');
+  assert.equal(unlockLabel(FOREVER), '（永久雪藏）');
   assert.equal(nextUnlock({ a: FOREVER }, 1), 0, '永久压制不该定时唤醒');
   assert.equal(nextUnlock({ a: FOREVER, b: 5 }, 1), 5);
   const out = rankSessions({ items: [item('a', 100), item('b', 200)], snoozes: { a: FOREVER }, now: 1 });

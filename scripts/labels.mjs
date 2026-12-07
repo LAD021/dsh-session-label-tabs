@@ -61,8 +61,10 @@ async function connect() {
 }
 
 const FOREVER = 4102444800000;
-/** 雪藏没写原因时挂上的默认提示词：分界线是每天凌晨 4 点。 */
-const DEFAULT_NOTE = '分界：每天 04:00（四点前算前一天），到点自动解除';
+/**
+ * 凌晨 4 点分界只由插件内部记住（lib/when.js），不写进会话的雪藏原因——
+ * 原因那一栏留给真正要说明的事，不塞例行规则。
+ */
 const sid = value => value === 'this' ? (process.env.DSH_SESSION_ID || (() => { throw new Error('DSH_SESSION_ID 未设置'); })()) : value;
 const byName = (state, name) => {
   const hit = state.tags.find(tag => tag.name.toLocaleLowerCase() === name.toLocaleLowerCase());
@@ -126,14 +128,15 @@ async function main() {
     const until = forever ? FOREVER : parseWhen(when.join(' '));
     await connect();
     const r = await call('POST', { op: 'snooze', sessionId, until });
-    // 始终写一条原因：没指定就用默认提示词，悬浮时能看到分界规则。
-    // 旧宿主还没有 note 这个操作（返回 400），这时只提示一句，不能让雪藏本身失败。
-    try { await call('POST', { op: 'note', sessionId, text: note || DEFAULT_NOTE }); }
-    catch (error) { console.warn('（原因未写入，宿主还不支持 note：重启 DSH 后生效）'); }
-    if (forever) console.log('已永久压制 ' + sessionId);
+    // 只有明确给了 --note 才写原因；分界规则不落盘。旧宿主没有 note 操作时只警告，不让雪藏失败。
+    if (note) {
+      try { await call('POST', { op: 'note', sessionId, text: note }); }
+      catch { console.warn('（原因未写入：宿主还不支持 note，重启 DSH 后生效）'); }
+    }
+    if (forever) console.log('已永久雪藏 ' + sessionId);
     else {
       const at = new Date(r.snoozes[sessionId]);
-      console.log('已雪藏到 ' + at.toLocaleString('zh-CN', { hour12: false }) + '（分界：每天 ' + DAY_CUTOFF_HOUR + ':00，下一个分界 ' + new Date(nextCutoff()).toLocaleString('zh-CN', { hour12: false }) + '）');
+      console.log('已雪藏到 ' + at.toLocaleString('zh-CN', { hour12: false }) + '（分界每天 ' + DAY_CUTOFF_HOUR + ':00，下一个分界 ' + new Date(nextCutoff()).toLocaleString('zh-CN', { hour12: false }) + '）');
     }
   } else if (cmd === 'unsnooze') {
     const [target] = rest;

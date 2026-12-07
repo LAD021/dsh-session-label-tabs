@@ -414,14 +414,14 @@ async function scenario(browser, url) {
   await sleep(7000);
   s = await snap();
   check('被雪藏的沉到普通段之后，并按解锁时间先后排', !diff(s), diff(s) || `A=${titleOf(s.state, A)}（先解锁）B=${titleOf(s.state, B)}`);
-  // 被压制的会话照常显示，但不进进度条分母：title 里会写明「已压制 N 条不计入」。
+  // 被雪藏的会话照常显示，但不进进度条分母：title 里会写明「已雪藏 N 条不计入」。
   const bar = await page.locator('.yxsl-railitem[title="全部"] .yxsl-activity').getAttribute('title').catch(() => '');
   const heldCount = Object.values(s.state.snoozes || {}).filter(until => until > Date.now()).length;
-  check('被压制的会话不计入进度条统计', !!bar && bar.includes('已压制 ' + heldCount + ' 条不计入'), bar || '没找到');
+  check('被雪藏的会话不计入进度条统计', !!bar && bar.includes('已雪藏 ' + heldCount + ' 条不计入'), bar || '没找到');
   const labelA = await label(A);
   check('雪藏期间行上写了解封时间（带锁图标）', !!labelA && labelA.includes(hhmm(untilA)) && labelA.includes('解锁') && (await page.$(`[data-yxsl-snooze="${A}"] svg`)) !== null, labelA || '没找到');
   const pillTitle = await page.$eval(`[data-yxsl-snooze="${A}"]`, el => el.getAttribute('title')).catch(() => '');
-  check('压制原因只出现在悬浮提示里', !!pillTitle && pillTitle.includes('测试压制原因') && !(labelA || '').includes('测试压制原因'), pillTitle || '没找到');
+  check('雪藏原因只出现在悬浮提示里', !!pillTitle && pillTitle.includes('测试压制原因') && !(labelA || '').includes('测试压制原因'), pillTitle || '没找到');
   // 悬浮卡片用的是和行上同一个 SnoozePill 组件，原因来自 state.notes（见 tagScenario 的共享组件检查）。
   const timeHeld = await timeInfo(A);
   check('雪藏期间原来的相对时间换成了解锁时间', !!timeHeld && timeHeld.display === 'none', timeHeld ? `时间元素「${timeHeld.text}」display=${timeHeld.display}` : '没找到时间元素');
