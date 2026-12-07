@@ -277,7 +277,12 @@ window.__ModuleLoader__.load({
 .yxsl-settings{max-width:760px;font-size:13px;line-height:1.5}.yxsl-lead{display:flex;flex-direction:column;gap:4px;margin:0 0 4px}.yxsl-actions{display:flex;padding-top:12px}.yxsl-card{padding:4px 0 0}.yxsl-field{display:flex;flex-direction:column;gap:6px;padding:12px 0;border-bottom:0.5px solid var(--dsw-alias-border-l2,#8883)}.yxsl-fieldhead{display:flex;align-items:center;gap:8px}.yxsl-label{flex:1;min-width:0;font-size:13px;font-weight:500;line-height:1.5}.yxsl-tagrow{display:flex;align-items:center;gap:8px;padding:10px 0;border-bottom:0.5px solid var(--dsw-alias-border-l2,#8882)}.yxsl-tagrow:last-child{border-bottom:0}.yxsl-order{display:inline-flex}.yxsl-order button{width:24px;height:24px;padding:0}.yxsl button.yxsl-count,.yxsl span.yxsl-count{border:0;background:none;padding:0;font-size:12px;line-height:1.5;font-weight:400;color:var(--dsw-alias-label-tertiary,#888);opacity:1;text-align:left}.yxsl button.yxsl-unlink{width:22px;height:22px;padding:0;display:inline-flex;align-items:center;justify-content:center;line-height:0;flex:none;color:var(--dsw-alias-label-tertiary,#888)}.yxsl-sessions{display:flex;flex-direction:column;padding:2px 0 8px}.yxsl-session{display:flex;align-items:center;gap:8px;min-width:0;padding:6px 0}.yxsl-session b{font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.yxsl-mark{flex:none;border-radius:4px;padding:0 5px;font-size:11px;line-height:18px;color:var(--dsw-alias-label-secondary,#666);background:var(--dsw-alias-bg-layer-4,#8881)}
 .yxsl-backdrop{position:fixed;inset:0;z-index:2200;background:#0004;display:grid;place-items:center;padding:20px}.yxsl-dialog{background:var(--dsw-specific-menu,#fff);color:var(--dsw-alias-label-primary,#222);border:1px solid var(--dsw-alias-border-l1,#8884);border-radius:16px;padding:22px;width:min(440px,100%);max-height:85vh;overflow:auto;box-shadow:0 20px 80px #0004;font-size:13px;line-height:1.5}.yxsl-dialog h2{font-size:15px;font-weight:600;margin:0}.yxsl-error{color:var(--dsw-alias-label-error,#e44848);font-size:12px;line-height:1.5;white-space:pre-wrap}.yxsl-danger{color:var(--dsw-alias-label-error,#e44848)!important}
 .yxsl-filter{padding:0;font-size:13px;line-height:20px;font-weight:400;color:var(--dsw-alias-label-primary)}.yxsl-filter:before{content:'';display:block;height:.5px;margin:3px 8px;background:var(--dsw-alias-border-l2,#8883)}.yxsl-filterlabel,.yxsl-filterhint{padding:3px 8px;font-size:11px;line-height:15px;font-weight:400;color:var(--dsw-alias-label-tertiary,#888)}.yxsl-filterhint{margin:0}.yxsl-filterlist{max-height:210px;overflow:auto;display:flex;flex-direction:column}.yxsl-filteritem{border:0;background:transparent;text-align:left;display:flex;align-items:center;gap:6px;width:100%;min-height:30px;padding:4px 8px;border-radius:var(--dsw-radius-md,8px);font-size:13px;line-height:20px;font-weight:400}.yxsl-filteritem:hover,.yxsl-filteritem:focus-visible{background:var(--dsw-alias-interactive-bg-hover,#8882);outline:none}.yxsl-filtericon,.yxsl-filtercheck{display:inline-flex;flex:none;width:14px;height:14px;align-items:center;justify-content:center}.yxsl-tagpicker .yxsl-filtericon{width:22px;height:22px}.yxsl-tag-symbol{display:block;flex:none}.yxsl-tag-glyph{font-size:15px;line-height:1}.yxsl-filtercheck{margin-inline-start:auto}.yxsl-filter select{height:30px;font-size:13px;line-height:20px}
-.yxsl-marks{display:inline-flex;gap:3px;align-items:center;flex:none}.yxsl-snooze{flex:none;display:inline-flex;align-items:center;gap:3px;height:16px;padding:0 5px 0 4px;border-radius:5px;background:color-mix(in srgb,var(--dsw-alias-label-tertiary,#8e8e93) 14%,transparent);color:var(--dsw-alias-label-tertiary,#8e8e93);font-size:10px;line-height:16px;white-space:nowrap}.yxsl-snooze-time{font-weight:500;font-variant-numeric:tabular-nums;color:var(--dsw-alias-label-secondary,#c7c7cc)}.yxsl-released{display:inline-flex;margin-left:4px;color:#FBBF24;vertical-align:middle}[data-row-key^="session:"]:has([data-yxsl-snooze]) [class*="timestamp"]{display:none}.yxsl-title-color{color:var(--yxsl-color)!important}
+.yxsl-marks{display:inline-flex;gap:3px;align-items:center;flex:none}.yxsl-snooze{flex:none;display:inline-flex;align-items:center;gap:3px;height:16px;padding:0 5px 0 4px;border-radius:5px;background:color-mix(in srgb,var(--dsw-alias-label-tertiary,#8e8e93) 14%,transparent);color:var(--dsw-alias-label-tertiary,#8e8e93);font-size:10px;line-height:16px;white-space:nowrap}.yxsl-snooze-time{font-weight:500;font-variant-numeric:tabular-nums;color:var(--dsw-alias-label-secondary,#c7c7cc)}
+.yxsl-snooze-wide{height:auto;min-height:18px;padding:1px 8px 1px 6px;gap:5px;font-size:11px;line-height:16px;white-space:normal;flex-wrap:wrap;max-width:100%}
+.yxsl-snooze-wide .yxsl-snooze-note{flex:0 1 auto;overflow-wrap:anywhere;color:var(--dsw-alias-label-secondary,#c7c7cc)}
+.yxsl-snooze-wide .yxsl-snooze-note:before{content:'·';margin-right:5px;opacity:.6}
+.yxsl-hover{gap:6px;row-gap:6px;flex-wrap:wrap}
+.yxsl-hover .yxsl-snooze-wide{flex-basis:100%}.yxsl-released{display:inline-flex;margin-left:4px;color:#FBBF24;vertical-align:middle}[data-row-key^="session:"]:has([data-yxsl-snooze]) [class*="timestamp"]{display:none}.yxsl-title-color{color:var(--yxsl-color)!important}
 @supports (color: color-mix(in oklab, oklch(from red l c calc(h + 20)), black)) {
   .yxsl-title-color.yxsl-title-variant{color:color-mix(in oklab,var(--dsw-alias-label-primary,CanvasText) 60%,oklch(from var(--yxsl-color) l calc(c * var(--yxsl-chroma)) calc(h + var(--yxsl-hue))))!important}
 }
@@ -655,6 +660,27 @@ window.__ModuleLoader__.load({
                 h('svg', { width: 14, height: 14, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.8, strokeLinecap: 'round', 'aria-hidden': true }, h('path', { d: 'M12 5v14M5 12h14' })),
                 '新建标签')));
         }
+        /**
+         * 压制的标志 + 原因：行上的小胶囊和悬浮卡片共用这一份，
+         * 所以「行上能看到什么」和「鼠标悬停看到什么」永远一致。
+         */
+        function SnoozePill({ sessionId, until, note, compact = true }) {
+          const label = isForever(until) ? '永久压制' : unlockLabel(until);
+          const { day, time } = unlockParts(until);
+          return h('span', {
+            className: 'yxsl-snooze' + (compact ? '' : ' yxsl-snooze-wide'),
+            'data-yxsl-snooze': sessionId,
+            title: (isForever(until) ? '永久压制' : '已雪藏') + unlockLabel(until) + (note ? '：' + note : '') + '；在这个会话里说话也会立刻解除',
+            'aria-label': label + (note ? '：' + note : ''),
+          },
+          h('svg', { width: 11, height: 11, viewBox: '0 0 16 16', 'aria-hidden': 'true', style: { display: 'block', flex: 'none' } },
+            h('path', { d: 'M5.6 6.6V5.3a2.4 2.4 0 0 1 4.8 0v1.3', fill: 'none', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round' }),
+            h('path', { d: 'M4.2 6.6h7.6c.9 0 1.6.7 1.6 1.6v3.6c0 .9-.7 1.6-1.6 1.6H4.2c-.9 0-1.6-.7-1.6-1.6V8.2c0-.9.7-1.6 1.6-1.6zm3.8 1.5a.9.9 0 0 0-.5 1.7v.9a.5.5 0 0 0 1 0v-.9a.9.9 0 0 0-.5-1.7z', fillRule: 'evenodd' })),
+          day && h('span', { className: 'yxsl-snooze-day' }, day),
+          h('span', { className: 'yxsl-snooze-time' }, time),
+          h('span', { className: 'yxsl-snooze-word' }, isForever(until) ? '压制' : '解锁'),
+          note && !compact && h('span', { className: 'yxsl-snooze-note' }, note));
+        }
         function Marks({ sessionId }) {
           const state = useSource(data), catalog = useSource(sessions);
           const ids = new Set(idsFor(state, sessionId));
@@ -678,15 +704,7 @@ window.__ModuleLoader__.load({
             shown.length > 0 && h('span', { className: 'yxsl-marks', title: label, 'aria-label': `标签：${label}` },
               ...shown.map(tag => h(TagIcon, { key: tag.id, size: 12, color: tagTone(tag), filled: true }))),
             // 雪藏中：小胶囊 = 小锁 + 时间（加粗等宽）+「解锁」；跨天时前面带日期。
-            held && h('span', { className: 'yxsl-snooze', 'data-yxsl-snooze': sessionId, title: (isForever(until) ? '永久压制' : '已雪藏') + unlockLabel(until) + (note ? '：' + note : '') + '；在这个会话里说话也会立刻解除', 'aria-label': (isForever(until) ? '永久压制' : unlockLabel(until)) },
-              h('svg', { width: 11, height: 11, viewBox: '0 0 16 16', 'aria-hidden': 'true', style: { display: 'block', flex: 'none' } },
-                h('path', { d: 'M5.6 6.6V5.3a2.4 2.4 0 0 1 4.8 0v1.3', fill: 'none', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round' }),
-                h('path', { d: 'M4.2 6.6h7.6c.9 0 1.6.7 1.6 1.6v3.6c0 .9-.7 1.6-1.6 1.6H4.2c-.9 0-1.6-.7-1.6-1.6V8.2c0-.9.7-1.6 1.6-1.6zm3.8 1.5a.9.9 0 0 0-.5 1.7v.9a.5.5 0 0 0 1 0v-.9a.9.9 0 0 0-.5-1.7z', fillRule: 'evenodd' })),
-              (() => { const { day, time } = unlockParts(until); return [
-                day && h('span', { className: 'yxsl-snooze-day' }, day),
-                h('span', { className: 'yxsl-snooze-time' }, time),
-                h('span', { className: 'yxsl-snooze-word' }, isForever(until) ? '压制' : '解锁'),
-              ]; })()),
+            held && h(SnoozePill, { sessionId, until, note }),
             justReleased && h('span', { className: 'yxsl-released', 'data-yxsl-released': sessionId, title: '刚解除雪藏，还没有你的反馈', 'aria-label': '刚解除雪藏，还没有你的反馈' },
               // 实心的对话气泡（「该你回话了」）：12px 下比细线条的箭头清楚。
               h('svg', { width: 12, height: 12, viewBox: '0 0 16 16', fill: 'currentColor', 'aria-hidden': 'true', style: { display: 'block' } },
@@ -726,10 +744,16 @@ window.__ModuleLoader__.load({
         }
         function Hover({ sessionId }) {
           const state = useSource(data);
-          return h('div', { className: 'yxsl yxsl-hover' }, ...idsFor(state, sessionId).map(id => {
-            const tag = state.tags.find(tag => tag.id === id);
-            return tag && h('span', { key: id, className: 'yxsl-chip', style: { '--tag': tagTone(tag) } }, h(TagIcon, { size: 12, color: tagTone(tag) }), tag.name);
-          }));
+          const until = Number(state.snoozes?.[sessionId]);
+          const held = until > Date.now();
+          const note = held ? String(state.notes?.[sessionId] || '') : '';
+          return h('div', { className: 'yxsl yxsl-hover' },
+            ...idsFor(state, sessionId).map(id => {
+              const tag = state.tags.find(tag => tag.id === id);
+              return tag && h('span', { key: id, className: 'yxsl-chip', style: { '--tag': tagTone(tag) } }, h(TagIcon, { size: 12, color: tagTone(tag) }), tag.name);
+            }),
+            // 雪藏的标志和原因也渲染在这里：鼠标停上去就能看到当初为什么压下去。
+            held && h(SnoozePill, { sessionId, until, note, compact: false }));
         }
         function Modal({ modal }) {
           const ref = React.useRef(null), status = useSource(ui);

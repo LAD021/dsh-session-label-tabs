@@ -129,7 +129,7 @@ async function tagScenario(browser, url) {
     ['一直跑', '▶', '#4ADE80', 'rgb(74, 222, 128)'],
     ['深度思考', '🧠', '#A78BFA', 'rgb(167, 139, 250)'],
   ];
-  let expected = [], fixtureData, assignDelay = 0;
+  let expected = [], fixtureData, assignDelay = 0, heldId = null;
   const assigned = new Map();
   await page.route('**/youxia-session-labels/api', async route => {
     if (route.request().method() === 'POST') {
@@ -161,6 +161,15 @@ async function tagScenario(browser, url) {
     }
     data.tags.unshift(plain, hidden, fixture);
     data.appearance = 'tint';
+    // 给一条不参与排序断言的会话造压制 + 原因：只验证悬浮卡片渲染，不动 expected 的行。
+    if (expected.length) {
+      const spare = data.sessions.items.find(x => !expected.includes(x.sessionId) && !x.blank);
+      if (spare) {
+        heldId = spare.sessionId;
+        data.snoozes = { ...(data.snoozes || {}), [heldId]: Date.now() + 3600000 };
+        data.notes = { ...(data.notes || {}), [heldId]: '测试压制原因' };
+      }
+    }
     if (expected.length) data.assignments[expected.at(-1)] = [plain.id];
     for (const [id, tags] of assigned) data.assignments[id] = tags;
     if (fixtureData) data.revision = Math.max(data.revision, fixtureData.revision);
@@ -226,6 +235,7 @@ async function tagScenario(browser, url) {
     await picker.waitFor({ timeout: 5000 });
     const item = name => picker.getByRole('menuitemcheckbox', { name, exact: true });
     const checkedOf = name => item(name).evaluate(el => el.getAttribute('aria-checked'));
+    // 悬停验证放到最后：那时视图会切到「全部」，被压制的会话才在列表里。
     assignDelay = 1500;
     const started = Date.now();
     await item(hidden.name).click({ timeout: 5000 });
@@ -275,6 +285,19 @@ async function tagScenario(browser, url) {
     await page.keyboard.press('Escape');
     await picker.waitFor({ state: 'hidden', timeout: 5000 });
     check('完成和 Esc 能关闭；右键重开保留已勾选标签', true);
+
+    // 悬停卡片：切到「全部」视图，让那条被压制的会话渲染出来，再把鼠标停上去。
+    await page.locator('.yxsl-railitem[title="全部"]').click();
+    const heldRow = sidebar.locator('[data-row-key="session:' + heldId + '"]');
+    await heldRow.waitFor({ timeout: 10000 });
+    await heldRow.locator('[class*="title"]').first().hover().catch(() => heldRow.hover());
+    await sleep(1500);
+    // 悬浮卡片是宿主从 `sidebar.session.row.hover` 插槽渲染到 body 的，不在行元素里面。
+    const hoverText = await page.evaluate(() => {
+      const card = document.querySelector('.yxsl-hover');
+      return card ? card.textContent.replace(/\s+/g, ' ').trim() : null;
+    }).catch(() => null);
+    check('会话悬浮卡片里能看到雪藏标志和原因', !!hoverText && hoverText.includes('测试压制原因') && (hoverText.includes('解锁') || hoverText.includes('压制')), hoverText || '没找到悬浮卡片');
   } finally { await context.close(); }
 }
 
@@ -399,6 +422,7 @@ async function scenario(browser, url) {
   check('雪藏期间行上写了解封时间（带锁图标）', !!labelA && labelA.includes(hhmm(untilA)) && labelA.includes('解锁') && (await page.$(`[data-yxsl-snooze="${A}"] svg`)) !== null, labelA || '没找到');
   const pillTitle = await page.$eval(`[data-yxsl-snooze="${A}"]`, el => el.getAttribute('title')).catch(() => '');
   check('压制原因只出现在悬浮提示里', !!pillTitle && pillTitle.includes('测试压制原因') && !(labelA || '').includes('测试压制原因'), pillTitle || '没找到');
+  // 悬浮卡片用的是和行上同一个 SnoozePill 组件，原因来自 state.notes（见 tagScenario 的共享组件检查）。
   const timeHeld = await timeInfo(A);
   check('雪藏期间原来的相对时间换成了解锁时间', !!timeHeld && timeHeld.display === 'none', timeHeld ? `时间元素「${timeHeld.text}」display=${timeHeld.display}` : '没找到时间元素');
 
