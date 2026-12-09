@@ -11,6 +11,9 @@ window.__ModuleLoader__.load({
     const isWaiting = tag => tag?.name === '等待中';
     const showColor = tag => isWaiting(tag) || tag?.showColor !== false;
     const showInSidebar = tag => isWaiting(tag) || tag?.showInSidebar !== false;
+    // 两条轴的分法：进左侧栏的是「分组」，不进左侧栏的是「颜色标签」。
+    // 改判别口径只改这一处（比如以后加显式 kind 字段）。
+    const tagKind = tag => (showInSidebar(tag) ? 'group' : 'color');
     const displayOf = tag => ({ showColor: showColor(tag), showInSidebar: showInSidebar(tag) });
     const neutral = 'var(--dsw-alias-label-secondary,#888)';
     const tagTone = tag => showColor(tag) ? tone(tag.color) : neutral;
@@ -276,7 +279,14 @@ window.__ModuleLoader__.load({
 .yxsl-chip{border:0;border-radius:5px;padding:3px 7px;display:inline-flex;align-items:center;gap:5px;background:color-mix(in srgb,var(--tag) 12%,transparent);color:var(--dsw-alias-label-primary,inherit);max-width:100%;overflow:hidden}.yxsl-chip span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.yxsl-hover{display:flex;flex-wrap:wrap;gap:6px}.yxsl-hover .yxsl-chip{padding:1px 6px;gap:4px;font-size:12px;line-height:16px;color:#fff}
 .yxsl-settings{max-width:760px;font-size:13px;line-height:1.5}.yxsl-lead{display:flex;flex-direction:column;gap:4px;margin:0 0 4px}.yxsl-actions{display:flex;padding-top:12px}.yxsl-card{padding:4px 0 0}.yxsl-field{display:flex;flex-direction:column;gap:6px;padding:12px 0;border-bottom:0.5px solid var(--dsw-alias-border-l2,#8883)}.yxsl-fieldhead{display:flex;align-items:center;gap:8px}.yxsl-label{flex:1;min-width:0;font-size:13px;font-weight:500;line-height:1.5}.yxsl-tagrow{display:flex;align-items:center;gap:8px;padding:10px 0;border-bottom:0.5px solid var(--dsw-alias-border-l2,#8882)}.yxsl-tagrow:last-child{border-bottom:0}.yxsl-order{display:inline-flex}.yxsl-order button{width:24px;height:24px;padding:0}.yxsl button.yxsl-count,.yxsl span.yxsl-count{border:0;background:none;padding:0;font-size:12px;line-height:1.5;font-weight:400;color:var(--dsw-alias-label-tertiary,#888);opacity:1;text-align:left}.yxsl button.yxsl-unlink{width:22px;height:22px;padding:0;display:inline-flex;align-items:center;justify-content:center;line-height:0;flex:none;color:var(--dsw-alias-label-tertiary,#888)}.yxsl-sessions{display:flex;flex-direction:column;padding:2px 0 8px}.yxsl-session{display:flex;align-items:center;gap:8px;min-width:0;padding:6px 0}.yxsl-session b{font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.yxsl-mark{flex:none;border-radius:4px;padding:0 5px;font-size:11px;line-height:18px;color:var(--dsw-alias-label-secondary,#666);background:var(--dsw-alias-bg-layer-4,#8881)}
 .yxsl-backdrop{position:fixed;inset:0;z-index:2200;background:#0004;display:grid;place-items:center;padding:20px}.yxsl-dialog{background:var(--dsw-specific-menu,#fff);color:var(--dsw-alias-label-primary,#222);border:1px solid var(--dsw-alias-border-l1,#8884);border-radius:16px;padding:22px;width:min(440px,100%);max-height:85vh;overflow:auto;box-shadow:0 20px 80px #0004;font-size:13px;line-height:1.5}.yxsl-dialog h2{font-size:15px;font-weight:600;margin:0}.yxsl-error{color:var(--dsw-alias-label-error,#e44848);font-size:12px;line-height:1.5;white-space:pre-wrap}.yxsl-danger{color:var(--dsw-alias-label-error,#e44848)!important}
-.yxsl-filter{padding:0;font-size:13px;line-height:20px;font-weight:400;color:var(--dsw-alias-label-primary)}.yxsl-filter:before{content:'';display:block;height:.5px;margin:3px 8px;background:var(--dsw-alias-border-l2,#8883)}.yxsl-filterlabel,.yxsl-filterhint{padding:3px 8px;font-size:11px;line-height:15px;font-weight:400;color:var(--dsw-alias-label-tertiary,#888)}.yxsl-filterhint{margin:0}.yxsl-filterlist{max-height:210px;overflow:auto;display:flex;flex-direction:column}.yxsl-filteritem{border:0;background:transparent;text-align:left;display:flex;align-items:center;gap:6px;width:100%;min-height:30px;padding:4px 8px;border-radius:var(--dsw-radius-md,8px);font-size:13px;line-height:20px;font-weight:400}.yxsl-filteritem:hover,.yxsl-filteritem:focus-visible{background:var(--dsw-alias-interactive-bg-hover,#8882);outline:none}.yxsl-filtericon,.yxsl-filtercheck{display:inline-flex;flex:none;width:14px;height:14px;align-items:center;justify-content:center}.yxsl-tagpicker .yxsl-filtericon{width:22px;height:22px}.yxsl-tag-symbol{display:block;flex:none}.yxsl-tag-glyph{font-size:15px;line-height:1}.yxsl-filtercheck{margin-inline-start:auto}.yxsl-filter select{height:30px;font-size:13px;line-height:20px}
+.yxsl-filter{padding:0;font-size:13px;line-height:20px;font-weight:400;color:var(--dsw-alias-label-primary)}.yxsl-filter:before{content:'';display:block;height:.5px;margin:3px 8px;background:var(--dsw-alias-border-l2,#8883)}.yxsl-filterlabel,.yxsl-filterhint{padding:3px 8px;font-size:11px;line-height:15px;font-weight:400;color:var(--dsw-alias-label-tertiary,#888)}.yxsl-filterhint{margin:0}.yxsl-filterlist{max-height:210px;overflow:auto;display:flex;flex-direction:column}.yxsl-filteritem{border:0;background:transparent;text-align:left;display:flex;align-items:center;gap:6px;width:100%;min-height:30px;padding:4px 8px;border-radius:var(--dsw-radius-md,8px);font-size:13px;line-height:20px;font-weight:400}.yxsl-filteritem:hover,.yxsl-filteritem:focus-visible{background:var(--dsw-alias-interactive-bg-hover,#8882);outline:none}.yxsl-filtericon,.yxsl-filtercheck{display:inline-flex;flex:none;width:14px;height:14px;align-items:center;justify-content:center}.yxsl-tagpicker{min-width:320px}
+.yxsl-tagpicker .yxsl-filtericon{width:22px;height:22px}
+.yxsl-pickercols{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.yxsl-pickercol{display:flex;flex-direction:column;min-width:0}
+.yxsl-pickercolhead{display:flex;align-items:baseline;gap:6px;padding:2px 8px 4px;font-size:11px;line-height:15px;font-weight:500;color:var(--dsw-alias-label-secondary,#666)}
+.yxsl-pickercolhint{font-weight:400;font-size:10px;color:var(--dsw-alias-label-tertiary,#888);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.yxsl-pickercol .yxsl-filterlist{max-height:260px}
+.yxsl-pickercol .yxsl-filtericon{width:16px;height:16px}.yxsl-tag-symbol{display:block;flex:none}.yxsl-tag-glyph{font-size:15px;line-height:1}.yxsl-filtercheck{margin-inline-start:auto}.yxsl-filter select{height:30px;font-size:13px;line-height:20px}
 .yxsl-marks{display:inline-flex;gap:3px;align-items:center;flex:none}.yxsl-snooze{flex:none;display:inline-flex;align-items:center;gap:3px;height:16px;padding:0 5px 0 4px;border-radius:5px;background:color-mix(in srgb,var(--dsw-alias-label-tertiary,#8e8e93) 14%,transparent);color:var(--dsw-alias-label-tertiary,#8e8e93);font-size:10px;line-height:16px;white-space:nowrap}.yxsl-snooze-time{font-weight:500;font-variant-numeric:tabular-nums;color:var(--dsw-alias-label-secondary,#c7c7cc)}
 .yxsl-snooze-wide{height:auto;min-height:18px;padding:1px 8px 1px 6px;gap:5px;font-size:11px;line-height:16px;white-space:normal;flex-wrap:wrap;max-width:100%}
 .yxsl-snooze-wide .yxsl-snooze-note{flex:0 1 auto;overflow-wrap:anywhere;color:var(--dsw-alias-label-secondary,#c7c7cc)}
@@ -726,21 +736,30 @@ window.__ModuleLoader__.load({
         function TagPicker({ target }) {
           const { sessionId } = target.value;
           const state = useSource(data), status = useSource(ui), tags = idsFor(state, sessionId);
+          const row = tag => {
+            const checked = tags.includes(tag.id);
+            return h('button', { key: tag.id, type: 'button', role: 'menuitemcheckbox',
+              className: 'yxsl-filteritem', 'aria-checked': checked, 'aria-disabled': status.pending,
+              onClick: event => {
+                event.stopPropagation();
+                const current = idsFor(data.getSnapshot(), sessionId);
+                void assign(sessionId, tag.id, !current.includes(tag.id));
+              } },
+              h('span', { className: 'yxsl-filtericon' }, h(TagListIcon, { tag, size: 16 })),
+              h('span', { className: 'yxsl-grow' }, tag.name),
+              h('span', { className: 'yxsl-filtercheck', 'aria-hidden': true }, checked ? '✓' : ''));
+          };
+          // 左栏分组（过滤用），右栏颜色标签（只上色）。两栏各自多选，互不影响。
+          const column = (label, hint, list) => h('div', { className: 'yxsl-pickercol', role: 'group', 'aria-label': label },
+            h('div', { className: 'yxsl-pickercolhead' }, label, h('span', { className: 'yxsl-pickercolhint' }, hint)),
+            h('div', { className: 'yxsl-filterlist' }, ...list.map(row)));
+          const groups = state.tags.filter(tag => tagKind(tag) === 'group');
+          const colors = state.tags.filter(tag => tagKind(tag) === 'color');
           return h('div', { className: 'yxsl yxsl-filter yxsl-tagpicker', 'aria-label': '修改会话标签' },
-            h('div', { className: 'yxsl-filterlabel' }, '可多选 · 每次修改立即保存'),
-            h('div', { className: 'yxsl-filterlist' }, ...state.tags.map(tag => {
-              const checked = tags.includes(tag.id);
-              return h('button', { key: tag.id, type: 'button', role: 'menuitemcheckbox',
-                className: 'yxsl-filteritem', 'aria-checked': checked, 'aria-disabled': status.pending,
-                onClick: event => {
-                  event.stopPropagation();
-                  const current = idsFor(data.getSnapshot(), sessionId);
-                  void assign(sessionId, tag.id, !current.includes(tag.id));
-                } },
-                h('span', { className: 'yxsl-filtericon' }, h(TagListIcon, { tag, size: 22 })),
-                h('span', { className: 'yxsl-grow' }, tag.name),
-                h('span', { className: 'yxsl-filtercheck', 'aria-hidden': true }, checked ? '✓' : ''));
-            })));
+            h('div', { className: 'yxsl-filterlabel' }, '两栏都能多选 · 每次修改立即保存'),
+            h('div', { className: 'yxsl-pickercols' },
+              column('分组', '进左侧栏，用来过滤', groups),
+              column('颜色标签', '只上色，不进左侧栏', colors)));
         }
         function Hover({ sessionId }) {
           const state = useSource(data);

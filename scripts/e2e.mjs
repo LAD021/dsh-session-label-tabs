@@ -262,6 +262,15 @@ async function tagScenario(browser, url) {
     }));
     const wrench = await item(plain.name).locator('.yxsl-tag-glyph').textContent();
     const fallback = await item(hidden.name).locator('.yxsl-filtericon svg').count();
+    // 两栏：左「分组」右「颜色标签」，两栏各自多选。
+    const cols = await picker.evaluate(el => {
+      const groups = [...el.querySelectorAll('[role="group"]')].map(g => ({
+        label: g.getAttribute('aria-label'),
+        rows: g.querySelectorAll('[role="menuitemcheckbox"]').length,
+      }));
+      return groups;
+    });
+    check('弹层分成「分组」和「颜色标签」两栏', cols.length === 2 && cols[0].label === '分组' && cols[1].label === '颜色标签' && cols.every(c => c.rows > 0), JSON.stringify(cols));
     check('会话标签弹层每行都有图标，已有图标优先，不影响侧栏开关', icons.length > 0 && icons.every(Boolean) && wrench === plain.icon && fallback === 1,
       icons.filter(Boolean).length + '/' + icons.length + ' 个标签行');
     const symbols = await Promise.all(pickerTags.map(async ([name, , , color]) => {
@@ -272,7 +281,7 @@ async function tagScenario(browser, url) {
       const rail = await page.locator('.yxsl-railitem[title="' + name + '"] .yxsl-tag-symbol').evaluate(el => ({
         shape: el.querySelector('path').getAttribute('d'), color: getComputedStyle(el).color, size: el.getBoundingClientRect().width,
       }), undefined, { timeout: 5000 });
-      return { ...svg, matches: svg.color === color && svg.size.join() === '22,22' && rail.shape === svg.shape && rail.color === color && rail.size === 14 };
+      return { ...svg, matches: svg.color === color && svg.size.join() === '16,16' && rail.shape === svg.shape && rail.color === color && rail.size === 14 };
     }));
     check('一直跑和深度思考在侧栏与会话弹层分别显示播放键和大脑', symbols.every(item => item.matches) && symbols[0].shape !== symbols[1].shape);
     await item(fixture.name).click({ timeout: 5000 });
