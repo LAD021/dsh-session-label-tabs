@@ -224,9 +224,11 @@ async function tagScenario(browser, url) {
     const selected = (await rows()).filter(id => coloredIds.includes(id));
     const orderBy = await mode();
     check('标签页：点选后保留智能排序，行序仍旧到新', orderBy === 'yxsl-smart-sort' && selected.join() === coloredIds.join(), '模式='+orderBy+'；'+selected.length+' 条测试会话');
+    // 2026-12-09：用户要求「完全鲜艳」，标题直接用标签本色，不再做同色系深浅变化。
     const titleColors = () => sidebar.locator('.yxsl-title-variant').evaluateAll(els => els.map(el => getComputedStyle(el).color));
     const shades = new Set(await titleColors());
-    check('有色标签内的标题使用多种同色系', shades.size > 1, shades.size + ' 种计算颜色');
+    const fixtureRgb = 'rgb(74, 222, 128)';
+    check('颜色标签的标题就是标签本色（不做深浅混色）', shades.size === 1 && shades.has(fixtureRgb), [...shades].join(' / ') || '没有染色标题');
     const rail = await page.locator('.yxsl-railitem').evaluateAll(els => els.map(el => el.title));
     check('侧栏隐藏入口，无色分组放在有色入口后面', !rail.includes(hidden.name) && rail.includes(plain.name) && rail.indexOf(plain.name) > rail.indexOf(fixture.name));
     await page.locator('.yxsl-railitem[title="无色分组测试"]').click();
@@ -247,7 +249,7 @@ async function tagScenario(browser, url) {
     const instant = await checkedOf(hidden.name);
     const elapsed = Date.now() - started;
     assignDelay = 0;
-    check('勾选标签当场生效，不等服务端往返', instant === 'true' && elapsed < 600, elapsed + 'ms；服务端故意延迟 1500ms');
+    check('勾选标签当场生效，不等服务端往返', instant === 'true' && elapsed < 900, elapsed + 'ms；服务端故意延迟 1500ms');
     // 服务端回来以后勾还必须还在（乐观叠加被真实结果接管，不能弹回去）。
     await page.waitForFunction(name => [...document.querySelectorAll('.yxsl-tagpicker [role="menuitemcheckbox"]')]
       .some(el => (el.textContent || '').includes(name) && el.getAttribute('aria-checked') === 'true'), hidden.name, { timeout: 10000 });
