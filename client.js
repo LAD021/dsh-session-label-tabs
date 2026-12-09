@@ -296,7 +296,7 @@ window.__ModuleLoader__.load({
 @supports (color: color-mix(in oklab, oklch(from red l c calc(h + 20)), black)) {
   .yxsl-title-color.yxsl-title-variant{color:color-mix(in oklab,var(--dsw-alias-label-primary,CanvasText) 60%,oklch(from var(--yxsl-color) l calc(c * var(--yxsl-chroma)) calc(h + var(--yxsl-hue))))!important}
 }
-.yxsl-row-action{flex:none;display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;margin:-4px;border:0;border-radius:var(--dsw-radius-xs);padding:0;background:transparent;cursor:pointer;color:var(--dsw-alias-label-tertiary)}.yxsl-row-action:focus-visible{outline-offset:-2px}@media (hover:hover){.yxsl-row-action:hover{color:var(--dsw-alias-label-primary)}}
+.yxsl-row-action{flex:none;display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;margin:0;border:0;border-radius:var(--dsw-radius-xs);padding:0;background:transparent;cursor:pointer;color:var(--dsw-alias-label-tertiary);vertical-align:middle;line-height:0}.yxsl-row-action:focus-visible{outline-offset:-2px}@media (hover:hover){.yxsl-row-action:hover{color:var(--dsw-alias-label-primary)}}
 .yxsl-empty{padding:18px 0;text-align:center;color:var(--dsw-alias-label-tertiary,#888)}
 .yxsl-shell{display:flex;align-items:stretch;flex:1 1 auto;width:100%;height:100%;min-width:0;min-height:0}
 .yxsl-rail{position:relative;flex:0 0 34px;width:34px;display:flex;align-items:stretch;background:transparent;z-index:6;transition:flex-basis .12s ease,width .12s ease}
@@ -698,7 +698,8 @@ window.__ModuleLoader__.load({
           const preview = useSource(hover), chosen = useSource(filter);
           const current = followTarget(preview || chosen);
           const primary = state.appearance === 'marks' ? null : titleTag(tags, current);
-          const shown = tags.filter(tag => tag !== primary);
+          // 行上只显示颜色标签；分组留在左侧栏，不在这里重复显示（用户 2026-12-09：「不要显示多余标签」）。
+          const shown = tags.filter(tag => tag !== primary && tagKind(tag) === 'color');
           // 被雪藏（snooze）的会话：行上的相对时间换成括号里的解锁时间（官方的时间元素由样式藏起来），到点自动恢复。
           const until = Number(state.snoozes?.[sessionId]);
           const held = until > Date.now();
@@ -815,8 +816,9 @@ window.__ModuleLoader__.load({
         put('settings.section.icon', TagIcon);
         put('sidebar.session.row.trailing', Marks);
         put('sidebar.session.row.hover', Hover);
-        // Same owner-managed hover strip as Archive (100) and Pin (200).
-        put('sidebar.workspaces.session.row.action', TagButton, { order: 300 });
+        // 按钮条从左到右：归档(100) → 标签(150) → 置顶(200)。
+        // 用户 2026-12-09：「按钮上置顶放最右边，标签放倒二」。
+        put('sidebar.workspaces.session.row.action', TagButton, { order: 150 });
         put('shell.overlay', Overlay);
         ctx.effect(() => ctx.contextMenus.register({
           id: NS, target: 'session', order: 10000,
