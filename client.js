@@ -737,6 +737,24 @@ window.__ModuleLoader__.load({
         function TagPicker({ target }) {
           const { sessionId } = target.value;
           const state = useSource(data), status = useSource(ui), tags = idsFor(state, sessionId);
+          // 光标移出弹层就收起（用户 2026-12-09：「光标移开标签框就可以收起标签选择框了」）。
+          // 弹层是 portal 到宿主的菜单里的，mouseleave 不一定触发，所以直接看指针落点：
+          // 出框超过 24px（防止贴边抖动）就收，留 200ms 宽限。
+          const boxRef = React.useRef(null);
+          React.useEffect(() => {
+            let timer = 0;
+            const onMove = event => {
+              const box = boxRef.current?.getBoundingClientRect();
+              if (!box) return;
+              const outside = event.clientX < box.left - 24 || event.clientX > box.right + 24
+                || event.clientY < box.top - 24 || event.clientY > box.bottom + 24;
+              if (!outside) { if (timer) { clearTimeout(timer); timer = 0; } return; }
+              if (timer) return;
+              timer = setTimeout(() => { timer = 0; ctx.contextMenus.close(); }, 200);
+            };
+            document.addEventListener('pointermove', onMove, true);
+            return () => { if (timer) clearTimeout(timer); document.removeEventListener('pointermove', onMove, true); };
+          }, []);
           const row = tag => {
             const checked = tags.includes(tag.id);
             return h('button', { key: tag.id, type: 'button', role: 'menuitemcheckbox',
@@ -756,7 +774,7 @@ window.__ModuleLoader__.load({
             h('div', { className: 'yxsl-filterlist' }, ...list.map(row)));
           const groups = state.tags.filter(tag => tagKind(tag) === 'group');
           const colors = state.tags.filter(tag => tagKind(tag) === 'color');
-          return h('div', { className: 'yxsl yxsl-filter yxsl-tagpicker', 'aria-label': '修改会话标签' },
+          return h('div', { ref: boxRef, className: 'yxsl yxsl-filter yxsl-tagpicker', 'aria-label': '修改会话标签' },
             h('div', { className: 'yxsl-filterlabel' }, '两栏都能多选 · 每次修改立即保存'),
             h('div', { className: 'yxsl-pickercols' },
               column('分组', '进左侧栏，用来过滤', groups),

@@ -300,6 +300,14 @@ async function tagScenario(browser, url) {
     await picker.waitFor({ state: 'hidden', timeout: 5000 });
     check('完成和 Esc 能关闭；右键重开保留已勾选标签', true);
 
+    // 光标移出弹层就收起。
+    await plainRow.hover();
+    await plainRow.locator('.yxsl-row-action').click({ timeout: 5000 });
+    await picker.waitFor({ timeout: 5000 });
+    await page.mouse.move(5, 5);
+    await picker.waitFor({ state: 'hidden', timeout: 3000 }).catch(() => {});
+    check('光标移出标签框就收起', !(await picker.isVisible().catch(() => false)));
+
     // 悬停卡片：切到「全部」视图，让那条被压制的会话渲染出来，再把鼠标停上去。
     await page.locator('.yxsl-railitem[title="全部"]').click();
     const heldRow = sidebar.locator('[data-row-key="session:' + heldId + '"]');
