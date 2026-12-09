@@ -148,7 +148,12 @@ async function tagScenario(browser, url) {
     const response = await route.fetch(), data = await response.json();
     if (!expected.length && data.sessions?.ready) {
       const pinned = new Set(data.sessions.pinned), archived = new Set(data.sessions.archived);
-      expected = data.sessions.items.filter(x => !x.blank && !archived.has(x.sessionId) && !pinned.has(x.sessionId)).sort((a, b) => a.updatedAt - b.updatedAt).slice(0, 8).map(x => x.sessionId);
+      // 真实库里可能有雪藏的会话（用户自己的）：雪藏的会被排到末尾并换掉时间显示，
+      // 拿它们当排序样本会让断言不稳，所以选样本时直接跳过。
+      const held = new Set(Object.entries(data.snoozes || {}).filter(([, until]) => until > Date.now()).map(([id]) => id));
+      expected = data.sessions.items
+        .filter(x => !x.blank && !archived.has(x.sessionId) && !pinned.has(x.sessionId) && !held.has(x.sessionId))
+        .sort((a, b) => a.updatedAt - b.updatedAt).slice(0, 8).map(x => x.sessionId);
     }
     for (const [i, id] of expected.entries()) {
       data.sessions.items.find(x => x.sessionId === id).updatedAt = 1000 + i;
