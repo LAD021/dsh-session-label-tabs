@@ -84,23 +84,15 @@ test('followTarget 只认单标签筛选', async () => {
   assert.equal(module.followTarget({ ids: ['a', 'b'], mode: 'any', untagged: false }), null, '多标签不跟');
 });
 
-test('autoTags：新会话默认带「一直跑」，开了自动跟随再追加当前标签', async () => {
+test('autoTags：新会话只打默认标签「一直跑」，不跟随当前筛选', async () => {
   const module = await load();
   assert.equal(module.DEFAULT_TAG, '一直跑');
-  const wait = { id: 'wait', name: '等待中' }, run = { id: 'run', name: '一直跑' }, fix = { id: 'fix', name: '维护' };
-  const all = { ids: [], mode: 'any', untagged: false };
-  const onWait = { ids: ['wait'], mode: 'any', untagged: false };
-  const onRun = { ids: ['run'], mode: 'any', untagged: false };
-  const onBoth = { ids: ['wait', 'fix'], mode: 'any', untagged: false };
+  const run = { id: 'run', name: '一直跑' }, think = { id: 'think', name: '深度思考' };
   // vm 沙箱里造出来的数组原型不同，只把标签名摊平到本域再比较。
-  const names = (tags, following, filter) => [...module.autoTags(tags, following, filter)].map(tag => tag.name);
-  assert.deepEqual(names([wait, run, fix], false, all), ['一直跑'], '不在标签页签下也带默认标签');
-  assert.deepEqual(names([wait, run, fix], false, onWait), ['一直跑'], '开关关着：停在别的标签下也不追加');
-  assert.deepEqual(names([wait, run, fix], true, onWait), ['一直跑', '等待中'], '开关开着：默认标签在前，当前标签在后');
-  assert.deepEqual(names([wait, run, fix], true, onRun), ['一直跑'], '当前标签就是默认标签时不重复');
-  assert.deepEqual(names([wait, run, fix], true, onBoth), ['一直跑'], '多标签筛选不追加');
-  assert.deepEqual(names([wait, fix], true, { ids: ['fix'], mode: 'any', untagged: false }), ['维护'], '库里没有默认标签就只按跟随走');
-  assert.deepEqual(names([], true, onWait), [], '标签还没读回来：什么都不打');
+  const names = tags => [...module.autoTags(tags)].map(tag => tag.name);
+  assert.deepEqual(names([run, think]), ['一直跑'], '只带默认标签');
+  assert.deepEqual(names([think]), [], '没有默认标签时什么都不打');
+  assert.deepEqual(names([]), [], '标签还没读回来：什么都不打');
 });
 
 test('newSessions：新出现且空白或刚建的算新会话；老的空白会话第一次被用到也算', async () => {
