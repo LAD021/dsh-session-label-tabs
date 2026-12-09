@@ -1010,9 +1010,13 @@ window.__ModuleLoader__.load({
                     if (!rawSnapshot.ids.length || !state.tags.length || !catalog.ready) return;
                     const born = newSessions(known.current, rawSnapshot.ids, rawSnapshot.byId, Date.now());
                     known.current = born.next;
-                    // 第一次被用到的老空白会话：用户已经手动分过类的就不动。
-                    const plan = [...born.fresh, ...born.firstUse.filter(id => !idsFor(state, id).length)]
-                      .filter(id => !archived.has(id) && !autoTagged.current.has(id));
+                    // 判断"要不要补默认标签"只能看有没有「一直跑」本身。
+                    // 之前看的是"有没有任何标签"：空白会话先被手动打了维护，再发第一条消息时，
+                    // 这条就永久拿不到默认标签了（2026-12-09 用户：「你怎么打的是维护啊？」）。
+                    const defaultId = state.tags.find(tag => tag.name === DEFAULT_TAG)?.id;
+                    const hasDefault = id => !!defaultId && idsFor(state, id).includes(defaultId);
+                    const plan = [...born.fresh, ...born.firstUse.filter(id => !hasDefault(id))]
+                      .filter(id => !archived.has(id) && !autoTagged.current.has(id) && !hasDefault(id));
                     if (!plan.length) return;
                     // mutate 同一时刻只跑一个（上一个没回来就直接放弃），所以这里排队 await，不并发。
                     void (async () => {
