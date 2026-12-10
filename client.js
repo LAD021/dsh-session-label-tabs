@@ -1021,10 +1021,10 @@ window.__ModuleLoader__.load({
                     // mutate 同一时刻只跑一个（上一个没回来就直接放弃），所以这里排队 await，不并发。
                     void (async () => {
                       for (const [id] of plan) {
+                        // 走 assign 而不是 mutate：mutate 在「有别的请求没回来」时直接返回失败，
+                        // 新建会话那一刻常有请求在飞，标签就会被永久丢掉（2026-12-10 用户反馈）。
                         for (const tag of autoTags(state.tags)) {
-                          const ok = await mutate({ op: 'assign', id: tag.id, sessionId: id, enabled: true });
-                          if (ok) autoTagged.current.add(id);
-                          // 只打默认标签，不弹提示。
+                          if (await assign(id, tag.id, true)) autoTagged.current.add(id);
                         }
                       }
                     })();
