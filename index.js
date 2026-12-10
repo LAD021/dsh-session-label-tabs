@@ -207,6 +207,37 @@ export function applyConfig(store, file) {
   return true;
 }
 
+/** 永久雪藏的标记时刻：与 store 的 FOREVER 一致（2145 年才到，等同永不自动解除）。 */
+export const FOREVER = 4102444800000;
+
+/**
+ * 把「本会话被雪藏」和用户写的原因交给 AI（用户 2026-12-10：「ai吃不到永久雪藏的提示词」）。
+ * 做法与 time-inject / basic-memory-inject 一致：注册一条 systemPrompt runtime context，
+ * 每步渲染时按当前会话 id 现读标签库——雪藏解除后这条自动消失（返回空串）。
+ * @param store  标签库
+ * @param context 宿主传进来的 { agent }（agent.session.id 就是当前会话）
+ * @returns 提示文本；没雪藏、不是会话上下文、读库失败都返回空串
+ */
+export function snoozePrompt(store, context, now = Date.now()) {
+  try {
+    const id = context?.agent?.session?.id ?? context?.agent?.id ?? null;
+    if (!id) return '';
+    const state = store.snapshot();
+    const until = Number(state?.snoozes?.[id]);
+    if (!until || until <= now) return '';
+    const note = String(state?.notes?.[id] || '').trim();
+    const forever = until >= FOREVER;
+    const when = forever
+      ? '已永久雪藏（不会自动解除）'
+      : '已雪藏到 ' + new Date(until).toLocaleString('zh-CN', { hour12: false }) + '（到点自动解除）';
+    return [
+      '[session-labels] 本会话' + when + '。',
+      '雪藏原因：' + (note || '（用户没写原因）'),
+      '雪藏的意思是「先放着、别推进」：不要主动开工，也不要替用户重新排优先级；用户在这个会话里说话会自动解除雪藏。',
+    ].join('\n');
+  } catch { return ''; }
+}
+
 export function apply(ctx) {
   ctx.inject(['webServer', 'connection'], scoped => {
     scoped.effect(() => {
@@ -231,7 +262,24 @@ export function apply(ctx) {
           store.mutate({ op: 'unsnooze', sessionId: id, responded: true });
         }
       }, { global: true });
-      return () => { if (typeof offPrompt === 'function') offPrompt(); stop(); stopEndpoint(); unwatchFile(file); store.close(); };
+      // 雪藏状态与原因注入系统提示：AI 每步都读得到（用户 2026-12-10）。
+      // systemPrompt 服务不存在时（纯 CLI 场景）自动跳过，标签本身不受影响。
+      let stopSnoozePrompt = () => {};
+      let offSnoozeInject = () => {};
+      if (typeof scoped.inject === 'function') {
+        try {
+          offSnoozeInject = scoped.inject(['systemPrompt'], inner => {
+            stopSnoozePrompt = inner.effect(() => inner.systemPrompt.context({
+              name: 'session-labels:snooze',
+              order: 60,
+              // 原因里可能有 {{ }}，关掉插值免得渲染抛错
+              interpolate: false,
+              text: context => snoozePrompt(store, context),
+            }));
+          }) || (() => {});
+        } catch (error) { console.warn('[session-label-tabs] 雪藏提示注入失败：' + error.message); }
+      }
+      return () => { if (typeof offPrompt === 'function') offPrompt(); stopSnoozePrompt(); offSnoozeInject(); stop(); stopEndpoint(); unwatchFile(file); store.close(); };
     });
   });
 }

@@ -48,9 +48,15 @@ async function start() {
     port: undefined,
     getOrigin() { return `http://127.0.0.1:${this.port}`; },
   };
+  let promptSpec;
+  const cleanups = [];
+  cleanup = () => { for (const stop of cleanups.splice(0)) if (typeof stop === 'function') stop(); };
   const scoped = {
-    effect: setup => { cleanup = setup(); },
+    effect: setup => { const stop = setup(); cleanups.push(stop); return stop; },
     on: (name, listener) => { listeners[name] = listener; return () => {}; },
+    // 插件用 scoped.inject 注册系统提示注入；这里直接放行并暴露 systemPrompt
+    inject: (_deps, ready) => { ready(scoped); return () => {}; },
+    systemPrompt: { context: spec => { promptSpec = spec; return () => { promptSpec = undefined; }; } },
     webServer,
     get: name => services[name],
     logger: console,
@@ -68,11 +74,32 @@ async function start() {
   };
   return {
     api, services, url, origin, home,
+    // 宿主每步渲染系统提示时调的就是这个
+    promptText: context => (promptSpec ? promptSpec.text(context) : ''),
     // 宿主派发过来的会话事件：真实发言 / 系统注入
     emit: (sessionId, source) => listeners['session/event']({ id: sessionId }, { type: 'user/message', data: { source } }),
     stop: async () => { await new Promise(resolve => server.close(resolve)); cleanup(); rmSync(home, { recursive: true, force: true }); },
   };
 }
+
+test('雪藏原因注入系统提示：AI 读得到原因，没雪藏的会话不受影响', async t => {
+  const host = await start(); t.after(() => host.stop());
+  const read = id => host.promptText({ agent: { session: { id } } });
+  assert.equal(read(B), '', '没雪藏的会话不注入任何东西');
+  await host.api({ op: 'snooze', sessionId: A, until: 4102444800000 });
+  await host.api({ op: 'note', sessionId: A, text: '等评审回来再动' });
+  const a = read(A);
+  assert.match(a, /等评审回来再动/, '原因出现在提示里');
+  assert.match(a, /永久雪藏/, '写明是永久雪藏');
+  await host.api({ op: 'snooze', sessionId: B, until: Date.now() + 3600000 });
+  await host.api({ op: 'note', sessionId: B, text: '明天再说' });
+  const b = read(B);
+  assert.match(b, /明天再说/, '定时雪藏也带原因');
+  assert.match(b, /自动解除/, '定时雪藏写明到点解除');
+  // 用户一说话就解除，提示随即消失
+  host.emit(A, { kind: 'user' });
+  assert.equal(read(A), '', '解除雪藏后不再注入');
+});
 
 test('永久压制与压制原因：经真实 HTTP 处理器落库并回读', async t => {
   const host = await start(); t.after(() => host.stop());
