@@ -78,9 +78,25 @@ async function start() {
     promptText: context => (promptSpec ? promptSpec.text(context) : ''),
     // 宿主派发过来的会话事件：真实发言 / 系统注入
     emit: (sessionId, source) => listeners['session/event']({ id: sessionId }, { type: 'user/message', data: { source } }),
+    // 宿主建了新会话
+    created: id => listeners['session/created']?.({ id }),
     stop: async () => { await new Promise(resolve => server.close(resolve)); cleanup(); rmSync(home, { recursive: true, force: true }); },
   };
 }
+
+test('新会话在宿主侧自动带上「一直跑」，重复触发不会重复写', async t => {
+  const host = await start(); t.after(() => host.stop());
+  // 临时库里没有这个标签就先建一个（真实环境里用户早就有了）
+  const created = await host.api({ op: 'create', name: '一直跑', color: '#4ADE80' });
+  const run = created.tags?.find(tag => tag.name === '一直跑');
+  assert.ok(run, '默认标签存在，实际返回：' + JSON.stringify(created).slice(0, 300));
+  const fresh = 'session-00000000-0000-4000-8000-000000000001';
+  assert.equal((await host.api()).assignments[fresh], undefined, '建之前没有标签');
+  host.created(fresh);
+  assert.deepEqual((await host.api()).assignments[fresh], [run.id], '建好就带上默认标签');
+  host.created(fresh);
+  assert.deepEqual((await host.api()).assignments[fresh], [run.id], '再触发一次也不重复');
+});
 
 test('雪藏原因注入系统提示：AI 读得到原因，没雪藏的会话不受影响', async t => {
   const host = await start(); t.after(() => host.stop());

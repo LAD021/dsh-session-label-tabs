@@ -238,6 +238,31 @@ export function snoozePrompt(store, context, now = Date.now()) {
   } catch { return ''; }
 }
 
+/** 新会话自动带上的标签名（用户 2026-12-06：「我所有的新的东西，默认给一个一直跑标签」）。 */
+export const DEFAULT_TAG = '一直跑';
+
+/**
+ * 新会话建好那一刻补上默认标签。
+ * 之前在客户端做，依赖浏览器开着且已刷新；宿主侧挂在 session/created 上就与界面无关（用户 2026-12-10 反复反馈漏标）。
+ * 幂等：已经有这个标签就什么都不做。
+ * @returns true 表示这次真的写入了
+ */
+export function autoTagSession(store, session) {
+  try {
+    const id = session?.id ?? session?.header?.id;
+    if (!id) return false;
+    const state = store.snapshot();
+    const tag = (state.tags || []).find(item => item.name === DEFAULT_TAG);
+    if (!tag) return false;
+    if ((state.assignments?.[id] || []).includes(tag.id)) return false;
+    store.mutate({ op: 'assign', id: tag.id, sessionId: id, enabled: true });
+    return true;
+  } catch (error) {
+    console.warn('[session-label-tabs] 新会话默认标签没打上：' + error.message);
+    return false;
+  }
+}
+
 export function apply(ctx) {
   ctx.inject(['webServer', 'connection'], scoped => {
     scoped.effect(() => {
@@ -262,6 +287,8 @@ export function apply(ctx) {
           store.mutate({ op: 'unsnooze', sessionId: id, responded: true });
         }
       }, { global: true });
+      // 新会话自动打默认标签：挂在宿主事件上，不依赖浏览器开着或刷新过。
+      const offCreated = scoped.on('session/created', session => { autoTagSession(store, session); }, { global: true });
       // 雪藏状态与原因注入系统提示：AI 每步都读得到（用户 2026-12-10）。
       // systemPrompt 服务不存在时（纯 CLI 场景）自动跳过，标签本身不受影响。
       let stopSnoozePrompt = () => {};
@@ -279,7 +306,7 @@ export function apply(ctx) {
           }) || (() => {});
         } catch (error) { console.warn('[session-label-tabs] 雪藏提示注入失败：' + error.message); }
       }
-      return () => { if (typeof offPrompt === 'function') offPrompt(); stopSnoozePrompt(); offSnoozeInject(); stop(); stopEndpoint(); unwatchFile(file); store.close(); };
+      return () => { if (typeof offPrompt === 'function') offPrompt(); if (typeof offCreated === 'function') offCreated(); stopSnoozePrompt(); offSnoozeInject(); stop(); stopEndpoint(); unwatchFile(file); store.close(); };
     });
   });
 }
