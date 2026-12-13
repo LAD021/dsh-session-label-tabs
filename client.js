@@ -70,6 +70,11 @@ window.__ModuleLoader__.load({
       const firstUse = known ? [...known.blank].filter(id => live.has(id) && !blank(id) && recent(id)) : [];
       return { fresh, firstUse, next: { seen: new Set(ids), blank: ids.filter(blank) } };
     }
+    // 这一轮真正要去补默认标签的会话 id（字符串数组）：新出现的 + 老空白会话第一次被用到的，
+    // 去掉已归档的、本客户端打过又被用户取消的、已经有默认标签的。
+    function autoTagPlan(born, { archived, autoTagged, hasDefault }) {
+      return [...born.fresh, ...born.firstUse].filter(id => !archived.has(id) && !autoTagged.has(id) && !hasDefault(id));
+    }
     /* RANK_MODULE_START（由 scripts/build-client.mjs 从 lib/rank.js 生成，不要手改） */
     // 会话排序规则——唯一的一份实现。
     // 宿主直接 import；客户端由 scripts/build-client.mjs 把本文件内联进 client.js 的
@@ -325,7 +330,7 @@ window.__ModuleLoader__.load({
 `;
     return {
       // Exposed pure helpers permit regression tests without a browser or private APIs.
-      matches, filterSnapshot, protectOrder, filterSearch, sessionRows, followTarget, newSessions, DEFAULT_TAG, autoTags, rankSessions, rankPinned, runningIds, RUNNING_GRACE_MS, activeSnoozes, nextUnlock, unlockParts, unlockLabel, countable,
+      matches, filterSnapshot, protectOrder, filterSearch, sessionRows, followTarget, newSessions, autoTagPlan, DEFAULT_TAG, autoTags, rankSessions, rankPinned, runningIds, RUNNING_GRACE_MS, activeSnoozes, nextUnlock, unlockParts, unlockLabel, countable,
       inject: ['slots', 'contextMenus', 'uiWorkspace'],
       apply(ctx) {
         let alive = true, reading, requestSerial = 0, timer;
@@ -1015,12 +1020,13 @@ window.__ModuleLoader__.load({
                     // 这条就永久拿不到默认标签了（2026-12-09 用户：「你怎么打的是维护啊？」）。
                     const defaultId = state.tags.find(tag => tag.name === DEFAULT_TAG)?.id;
                     const hasDefault = id => !!defaultId && idsFor(state, id).includes(defaultId);
-                    const plan = [...born.fresh, ...born.firstUse.filter(id => !hasDefault(id))]
-                      .filter(id => !archived.has(id) && !autoTagged.current.has(id) && !hasDefault(id));
+                    const plan = autoTagPlan(born, { archived, autoTagged: autoTagged.current, hasDefault });
                     if (!plan.length) return;
                     // mutate 同一时刻只跑一个（上一个没回来就直接放弃），所以这里排队 await，不并发。
                     void (async () => {
-                      for (const [id] of plan) {
+                      // plan 里是会话 id 字符串。2026-12-09 到 12-13 这个循环对 id 做了数组解构，
+                    // 取到的是第一个字符（"s"），打标请求全发到了不存在的会话上（库里留下 7 条单字母记录）。
+                    for (const id of plan) {
                         // 走 assign 而不是 mutate：mutate 在「有别的请求没回来」时直接返回失败，
                         // 新建会话那一刻常有请求在飞，标签就会被永久丢掉（2026-12-10 用户反馈）。
                         for (const tag of autoTags(state.tags)) {
@@ -1122,7 +1128,11 @@ window.__ModuleLoader__.load({
                   React.useEffect(() => {
                     const at = nextUnlock(state.snoozes);
                     if (!at) return;
-                    const timer = setTimeout(() => { void refresh(); }, Math.max(0, at - Date.now() + 50));
+                    const timer = setTimeout(() => {
+                      // 到点那一刻如果正好有一个请求在飞（5 秒轮询发的），它带回的还是到期前的快照，
+                      // refresh() 只会复用它，回位就得等下一轮轮询（DSH 0.3.0 上实测晚 7 秒）。等它回来再拉一次。
+                      (reading ?? Promise.resolve()).then(() => { void refresh(); });
+                    }, Math.max(0, at - Date.now() + 50));
                     return () => clearTimeout(timer);
                   }, [state.snoozes]);
                   // HOTFIX 2026-11-25: 旧实现把 useSessions + useMemo 塞进 useCallback，

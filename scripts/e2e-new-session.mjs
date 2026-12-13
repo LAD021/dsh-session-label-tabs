@@ -14,6 +14,8 @@
 // 注意:
 //   - 隔离 home 不带凭据，所以第一轮一定以 MISSING_CREDENTIAL 收尾；这里只断言消息落地、回合结束，不断言模型回答。
 //   - 不拷 schedule.json，影子宿主不会跑定时任务；MCP 与 dsh-credits 照 e2e.mjs 的做法去掉。
+//   - 断言读隔离 home 里的标签库（SQLite），不数浏览器请求：新会话的默认标签 2026-12-11 起由宿主事件打，
+//     浏览器里看不到；只有「老的空白会话第一次被用」那条补打仍从浏览器发出。
 //   - 标签库是从线上拷的，里面有「一直跑」；线上把这个标签删掉或改名，这里会失败。
 import { spawn, spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
@@ -21,6 +23,7 @@ import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpat
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { zstdDecompressSync } from 'node:zlib';
+import { DatabaseSync } from 'node:sqlite';
 
 const profileDir = process.env.DSH_PROFILE_DIR || join(homedir(), '.dsh', 'profiles', 'desktop');
 const cli = process.env.DSH_CLI || join(homedir(), 'AppData', 'Roaming', 'npm', 'node_modules', '@deepseek-ai', 'dsh', 'lib', 'bin.js');
@@ -117,15 +120,29 @@ function sessionEvents(id) {
   return [];
 }
 
+/** 标签库现状：直接读隔离 home 里的 SQLite（只读）。
+ *  2026-12-11 起新会话的默认标签由宿主挂在 session/created 上打，浏览器里看不到这个请求，
+ *  所以断言看库，不看请求；只有「老的空白会话第一次被用」那条补打仍然从浏览器发出。 */
+async function storeState() {
+  for (let attempt = 0; ; attempt++) {
+    let db;
+    try {
+      db = new DatabaseSync(join(home, 'session-labels', 'labels.sqlite'), { readOnly: true });
+      return JSON.parse(db.prepare('select value from labels').get().value);
+    } catch (error) {
+      // 宿主正在写的那一刻会短暂拿不到锁，等一下再读
+      if (attempt >= 19) throw error;
+      await sleep(250);
+    } finally { db?.close(); }
+  }
+}
+
 async function scenario(browser, url, baseline, { name, follow }) {
   const context = await browser.newContext({ viewport: { width: 1600, height: 1000 } });
   await context.addInitScript(value => { if (value !== null) localStorage.setItem('youxia-session-labels:follow.v2', value); }, follow);
   const page = await context.newPage();
-  const assigns = [], consoleLines = [];
-  page.on('request', request => {
-    if (!request.url().includes('youxia-session-labels/api') || request.method() !== 'POST') return;
-    try { const body = request.postDataJSON(); if (body.op === 'assign' && body.enabled === true) assigns.push(body); } catch { /* 不是 JSON 的不管 */ }
-  });
+  const before = (await storeState()).assignments;   // 页面打开之前的分配情况
+  const consoleLines = [];
   page.on('console', message => { if (['warning', 'error'].includes(message.type())) consoleLines.push(message.text()); });
   const snap = () => page.evaluate(() => {
     const picked = [...document.querySelectorAll('.yxsl-shellbody [data-row-key^="session:"][aria-selected="true"]')].map(el => ({ id: el.dataset.rowKey.slice(8), text: (el.textContent || '').trim().slice(0, 30) }));
@@ -139,22 +156,32 @@ async function scenario(browser, url, baseline, { name, follow }) {
     await sleep(6000);
     // 启动时选中的那个空白会话（可能是客户端刚建的，也可能复用了早就存在的）：先在里面发一条，它才不会再被「新建会话」复用
     const bootPicked = (await snap()).picked[0]?.id ?? null;
+    // 页面偶尔还没把输入框画出来：等不到就点一次「新建会话」再找
     const box = page.locator('[contenteditable="true"]').first();
-    await box.click({ timeout: 5000 });
+    try { await box.click({ timeout: 15000 }); }
+    catch { await page.locator('button[aria-label="新建会话"]').first().click(); await sleep(3000); await box.click({ timeout: 15000 }); }
     await box.type('占位', { timeout: 8000 });
     await box.press('Enter');
     await sleep(4000);
+    // 等这一轮收尾（隔离 home 不带凭据，一定以 error 结束）。没收尾就点「新建」，可能又被当成空白会话复用
+    for (let i = 0; bootPicked && i < 15 && !sessionEvents(bootPicked).some(e => e.type === 'turn/end'); i++) await sleep(2000);
+    await sleep(1500);
     const startup = newSessions();
     baseline = new Set([...baseline, ...startup]);
-    const tagNames = await page.evaluate(async () => Object.fromEntries((await (await fetch('./youxia-session-labels/api')).json()).tags.map(tag => [tag.id, tag.name])));
+    const state = await storeState();
+    const tagNames = Object.fromEntries(state.tags.map(tag => [tag.id, tag.name]));
+    const tagsOf = async id => [...new Set(((await storeState()).assignments?.[id] || []).map(tagId => tagNames[tagId] ?? tagId))];
     // 启动选中的那个空白会话要么一建出来就被打标，要么（复用了早就存在的）第一次发消息时补打；
     // 别的会话（包括各工作区早就躺着的空白会话）一个都不该被碰
     const boot = [...new Set([...startup, bootPicked].filter(Boolean))];
-    const tagsOf = id => [...new Set(assigns.filter(a => a.sessionId === id).map(a => tagNames[a.id] ?? a.id))];
+    const othersTouched = [...new Set([...Object.keys(before), ...Object.keys(state.assignments)])]
+      .filter(id => !boot.includes(id) && JSON.stringify(before[id] ?? []) !== JSON.stringify(state.assignments[id] ?? []));
+    const bootTags = [];
+    for (const id of boot) bootTags.push(await tagsOf(id));
     const reused = follow === '1' && startup.length === 0;   // 第二个场景必须复用上一个场景留下的那个，才测得到「第一次被用」
     check(follow === '1' ? '乙启动时复用了甲留下的没标签空白会话：第一次发消息就补打「一直跑」，别的会话一个都没动' : '加载阶段只给启动时选中的那个空白会话打上「一直跑」，别的会话一个都没动',
-      boot.length > 0 && boot.every(id => JSON.stringify(tagsOf(id)) === JSON.stringify(['一直跑'])) && assigns.every(a => boot.includes(a.sessionId)) && (follow !== '1' || reused),
-      `启动选中 ${boot.length} 个（其中客户端新建 ${startup.length} 个），打标请求 ${assigns.length} 次：${JSON.stringify(assigns.map(a => (boot.includes(a.sessionId) ? '启动会话:' : '别的会话:') + (tagNames[a.id] ?? a.id)))}`);
+      boot.length > 0 && bootTags.every(tags => JSON.stringify(tags) === JSON.stringify(['一直跑'])) && othersTouched.length === 0 && (follow !== '1' || reused),
+      `启动选中 ${boot.length} 个（其中客户端新建 ${startup.length} 个），它们的标签 ${JSON.stringify(bootTags)}，别的会话被动了 ${othersTouched.length} 个${othersTouched.length ? '：' + othersTouched.slice(0, 3).join(', ') : ''}`);
     // 停在第一个标签页签上（全部 / 未打标不算，它们不是单标签筛选）
     const tag = page.locator('.yxsl-railitem:not([title="全部"]):not([title="未打标"])').first();
     const tagName = ((await tag.getAttribute('title')) ?? '').trim();
@@ -183,7 +210,7 @@ async function scenario(browser, url, baseline, { name, follow }) {
     for (let i = 0; i < 20 && !events.some(e => e.type === 'turn/end'); i++) { await sleep(2000); events = sessionEvents(created[0]); }
     const said = events.filter(e => e.type === 'user/message' && e.data?.source?.kind === 'user').map(e => (e.data.content ?? []).map(c => c.text ?? '').join(''));
     check('第一条消息落地：会话日志里有用户消息和 turn/end', said.some(t => t.includes('只回复:收到')) && events.some(e => e.type === 'turn/end'), `事件 ${events.length} 条，回合结束原因 ${JSON.stringify(events.find(e => e.type === 'turn/end')?.data?.reason?.kind ?? null)}`);
-    const tagged = [...new Set(assigns.filter(a => created.includes(a.sessionId)).map(a => tagNames[a.id] ?? a.id))];
+    const tagged = await tagsOf(created[0]);
     const expected = follow === '1' ? [...new Set(['一直跑', tagName])] : ['一直跑'];
     check(follow === '1' ? `打开过「新会话自动跟随标签」：新会话带「一直跑」和当前页签「${tagName}」` : '新会话自动带上「一直跑」，没有别的标签',
       JSON.stringify(tagged) === JSON.stringify(expected), `实际 ${JSON.stringify(tagged)}，期望 ${JSON.stringify(expected)}`);
@@ -195,10 +222,13 @@ async function scenario(browser, url, baseline, { name, follow }) {
       await sleep(5000);
       const left = newSessions().filter(id => !created.includes(id));
       const runTag = Object.entries(tagNames).find(([, label]) => label === '一直跑')?.[0];
+      const tagsBefore = left.length === 1 ? await tagsOf(left[0]) : null;
       const undone = left.length === 1 ? await page.evaluate(async ({ id, tag }) => (await fetch('./youxia-session-labels/api', { method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ op: 'assign', id: tag, sessionId: id, enabled: false }) })).status, { id: left[0], tag: runTag }) : 0;
-      check('留一个没标签的空白会话给下一场景（先被自动打上「一直跑」，再手动取消）', left.length === 1 && undone === 200 && tagsOf(left[0]).length === 1,
-        `新空白会话 ${left.length} 个，取消标签 HTTP ${undone}，它被自动打标 ${left.length === 1 ? tagsOf(left[0]).length : 0} 次`);
+      const tagsAfter = left.length === 1 ? await tagsOf(left[0]) : null;
+      check('留一个没标签的空白会话给下一场景（先被自动打上「一直跑」，再手动取消）',
+        left.length === 1 && JSON.stringify(tagsBefore) === JSON.stringify(['一直跑']) && undone === 200 && tagsAfter.length === 0,
+        `新空白会话 ${left.length} 个，取消前 ${JSON.stringify(tagsBefore)}，取消标签 HTTP ${undone}，取消后 ${JSON.stringify(tagsAfter)}`);
     }
     return new Set([...baseline, ...newSessions()]);
   } catch (error) {

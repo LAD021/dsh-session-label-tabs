@@ -119,6 +119,23 @@ test('newSessions：新出现且空白或刚建的算新会话；老的空白会
   assert.deepEqual(after.blank, []);
 });
 
+test('autoTagPlan：给出的是完整的会话 id 字符串，去掉已归档 / 用户取消过 / 已有默认标签的', async () => {
+  const module = await load();
+  // 真实形态的会话 id："session-" + UUID
+  const id = name => `session-${name.padEnd(8, '0')}-0000-4000-8000-000000000000`;
+  const born = { fresh: [id('new'), id('archivd')], firstUse: [id('cancel'), id('tagged'), id('used')] };
+  const plan = [...module.autoTagPlan(born, {
+    archived: new Set([id('archivd')]), autoTagged: new Set([id('cancel')]), hasDefault: sid => sid === id('tagged'),
+  })];
+  assert.deepEqual(plan, [id('new'), id('used')]);
+  // 每一项都是完整的 id（2026-12-13 的回归：循环里把 id 解构成了第一个字符）
+  assert.ok(plan.every(id => typeof id === 'string' && id.length > 20));
+  // 打标那一段必须是 `for (const id of plan)`，不能对字符串做数组解构
+  const source = await readFile(join(root, 'client.js'), 'utf8');
+  assert.match(source, /for \(const id of plan\)/);
+  assert.doesNotMatch(source, /for \(const \[[^\]]*\] of plan/);
+});
+
 test('客户端导出的排序模块能跑（内联自 lib/rank.js，行为测试在 rank.test.mjs）', async () => {
   const module = await load();
   // 模块在 vm 沙箱里，数组原型不同：摊开成新数组再比。

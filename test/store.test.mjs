@@ -7,7 +7,7 @@ const base = () => ({ ...emptyState(), tags: [
   { id: 't1', name: '实验主线', color: '#AF52DE', icon: '' },
   { id: 't2', name: '小任务', color: '#34C759', icon: '' },
   { id: 't3', name: '等待中', color: '#E5CECD', icon: '' },
-], assignments: { 'session-a': ['t1'], 'session-b': ['t1', 't2'] } });
+], assignments: { 'session-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa': ['t1'], 'session-bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb': ['t1', 't2'] } });
 
 test('style 按 name 改颜色与图标', () => {
   const next = reduce(base(), { op: 'style', name: '等待中', color: '#112233', icon: '⏳' });
@@ -58,34 +58,34 @@ test('标签的两个显示开关独立保存，改名改色时不重置关联',
 
 test('snooze / unsnooze：写进 snoozes，解除时搬进 released', () => {
   const until = Date.now() + 3600000;
-  const snoozed = reduce(base(), { op: 'snooze', sessionId: 'session-a', until });
-  assert.deepEqual(snoozed.snoozes, { 'session-a': until });
-  const cleared = reduce(snoozed, { op: 'unsnooze', sessionId: 'session-a' });
+  const snoozed = reduce(base(), { op: 'snooze', sessionId: 'session-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', until });
+  assert.deepEqual(snoozed.snoozes, { 'session-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa': until });
+  const cleared = reduce(snoozed, { op: 'unsnooze', sessionId: 'session-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' });
   assert.deepEqual(cleared.snoozes, {});
-  assert.equal(typeof cleared.released['session-a'], 'number');
+  assert.equal(typeof cleared.released['session-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'], 'number');
 });
 
 test('永久压制：FOREVER 不自动解锁，原因单独存，解除时一起清', () => {
-  const held = reduce(base(), { op: 'snooze', sessionId: 'session-a', until: FOREVER });
-  assert.equal(held.snoozes['session-a'], FOREVER);
+  const held = reduce(base(), { op: 'snooze', sessionId: 'session-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', until: FOREVER });
+  assert.equal(held.snoozes['session-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'], FOREVER);
   // 时间过得再久也不会被当成到期：releaseDue 只放行「until 不大于 now」的。
   assert.equal(releaseDue(held, FOREVER - 1), held);
-  const noted = reduce(held, { op: 'note', sessionId: 'session-a', text: '等着，别动' });
-  assert.deepEqual(noted.notes, { 'session-a': '等着，别动' });
-  const cleared = reduce(noted, { op: 'note', sessionId: 'session-a', text: '' });
+  const noted = reduce(held, { op: 'note', sessionId: 'session-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', text: '等着，别动' });
+  assert.deepEqual(noted.notes, { 'session-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa': '等着，别动' });
+  const cleared = reduce(noted, { op: 'note', sessionId: 'session-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', text: '' });
   assert.deepEqual(cleared.notes, {});
 });
 
 test('snooze 拒绝过去的时间', () => {
-  assert.throws(() => reduce(base(), { op: 'snooze', sessionId: 'session-a', until: 1 }));
+  assert.throws(() => reduce(base(), { op: 'snooze', sessionId: 'session-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', until: 1 }));
 });
 
 test('unsnooze responded：用户一回话就解除的，不挂「刚解除」标记', () => {
   const until = Date.now() + 3600000;
-  const snoozed = reduce(base(), { op: 'snooze', sessionId: 'session-a', until });
-  const talked = reduce(snoozed, { op: 'unsnooze', sessionId: 'session-a', responded: true });
+  const snoozed = reduce(base(), { op: 'snooze', sessionId: 'session-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', until });
+  const talked = reduce(snoozed, { op: 'unsnooze', sessionId: 'session-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', responded: true });
   assert.deepEqual(talked.snoozes, {});
-  assert.equal(talked.released['session-a'], undefined);
+  assert.equal(talked.released['session-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'], undefined);
 });
 
 test('isUserPrompt：只认真人发言，系统注入的不算', () => {
@@ -96,4 +96,12 @@ test('isUserPrompt：只认真人发言，系统注入的不算', () => {
   assert.equal(isUserPrompt({ type: 'user/message', data: {} }), false);
   assert.equal(isUserPrompt({ type: 'assistant/message', data: { source: { kind: 'user' } } }), false);
   assert.equal(isUserPrompt(undefined), false);
+});
+test('会话 ID 太短不收：截坏的 id（"s"、"2"、"session-1"）写不进库', () => {
+  for (const bad of ['s', '2', 'session-1', 'session-aaaaaaaa']) {
+    assert.throws(() => reduce(base(), { op: 'assign', id: 't1', sessionId: bad, enabled: true }), /会话 ID 太短/);
+    assert.throws(() => reduce(base(), { op: 'snooze', sessionId: bad, until: FOREVER }), /会话 ID 太短/);
+  }
+  const good = 'session-cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+  assert.deepEqual(reduce(base(), { op: 'assign', id: 't1', sessionId: good, enabled: true }).assignments[good], ['t1']);
 });
