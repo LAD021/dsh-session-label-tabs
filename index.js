@@ -51,12 +51,7 @@ export function publishEndpoint(webServer, file, profile) {
   timer?.unref?.();
   return stop;
 }
-function localAuthorized(req) {
-  const socket = req.socket ?? req.connection;
-  const remote = String(socket?.remoteAddress ?? '');
-  if (remote !== '127.0.0.1' && remote !== '::1' && remote !== '::ffff:127.0.0.1') return false;
-  const given = String(req.headers?.['x-dsh-local-token'] ?? '');
-  if (!given) return false;
+function localTokenMatches(given) {
   const home = process.env.DSH_HOME || join(homedir(), '.dsh');
   let expected;
   try { expected = readFileSync(localTokenPath(home), 'utf8').trim(); } catch { return false; }
@@ -64,12 +59,38 @@ function localAuthorized(req) {
   const a = Buffer.from(given), b = Buffer.from(expected);
   return a.length === b.length && timingSafeEqual(a, b);
 }
-export function authorize(ctx, req) {
+function localAuthorized(req) {
+  const socket = req.socket ?? req.connection;
+  const remote = String(socket?.remoteAddress ?? '');
+  if (remote !== '127.0.0.1' && remote !== '::1' && remote !== '::ffff:127.0.0.1') return false;
+  const given = String(req.headers?.['x-dsh-local-token'] ?? '');
+  if (!given) return false;
+  return localTokenMatches(given);
+}
+/**
+ * DSH 0.3.0 起 webServer 派发前按路由的 auth 规则认证（默认 required）。带有效本地令牌的脚本请求
+ * 没有浏览器会话，这里放行为 anonymous；令牌和来源地址仍由 handler 里的 localAuthorized 再验。
+ * 规则函数收到的是 WebAuthRequest，headers 可能是 Headers 对象。0.2.2 不认这个字段，原样存着不用。
+ */
+export function routeAuth(request) {
+  const headers = request.headers;
+  const given = typeof headers?.get === 'function' ? headers.get('x-dsh-local-token') : headers?.['x-dsh-local-token'];
+  return given && localTokenMatches(String(given)) ? 'anonymous' : 'required';
+}
+/**
+ * @param peer - 0.3.0：webServer 派发前认证好的身份，直接认
+ * @param hostAuthenticates - 宿主自己认证过（0.3.0）；此时没有 peer 就是没通过，不再去问 connection
+ */
+export function authorize(ctx, req, peer, hostAuthenticates = false) {
   if (localAuthorized(req)) return;
+  // 0.2.2：webServer 不认证，自己问 connection。0.3.0 这么问会报 connection.authentication 没有 inject。
+  const admission = peer !== undefined ? { peer } : hostAuthenticates ? undefined : requestAdmission(ctx, req);
+  if (!admission || 'rejection' in admission || admission.peer?.principal?.kind !== 'owner') throw invalid('仅限已认证的 owner', 403);
+}
+function requestAdmission(ctx, req) {
   const connection = ctx.get('connection');
   if (!connection?.admit) throw invalid('认证服务不可用', 503);
-  const admission = connection.admit(req);
-  if (!admission || 'rejection' in admission || admission.peer?.principal?.kind !== 'owner') throw invalid('仅限已认证的 owner', 403);
+  return connection.admit(req);
 }
 async function body(req) {
   if (!String(req.headers['content-type'] ?? '').toLowerCase().startsWith('application/json')) throw invalid('只接受 application/json', 415);
@@ -111,11 +132,11 @@ export async function sessionOp(ctx, command, store) {
   return undefined;
 }
 const SESSION_OPS = new Set(['title', 'archive']);
-export function handler(ctx, store) {
-  return async (req, res) => {
+export function handler(ctx, store, hostAuthenticates = false) {
+  return async (req, res, peer) => {
     let status = 200, payload, extra;
     try {
-      authorize(ctx, req);
+      authorize(ctx, req, peer, hostAuthenticates);
       const command = req.method === 'POST' ? await body(req) : undefined;
       if (req.method === 'GET') payload = store.sweep();
       else if (req.method === 'POST' && SESSION_OPS.has(command?.op)) extra = await sessionOp(ctx, command, store);
@@ -277,7 +298,9 @@ export function apply(ctx) {
       watchFile(file, { interval: 1500 }, () => {
         try { applyConfig(store, file); } catch (error) { console.warn('[session-label-tabs] 配置应用失败：' + error.message); }
       });
-      const stop = scoped.webServer.register({ kind: 'exact', path: ROUTE, handler: handler(scoped, store) });
+      // webServer.authPolicy 是 0.3.0 才有的：那之后请求由宿主先认证，handler 收 peer。
+      const hostAuthenticates = typeof scoped.webServer.authPolicy === 'function';
+      const stop = scoped.webServer.register({ kind: 'exact', path: ROUTE, auth: routeAuth, handler: handler(scoped, store, hostAuthenticates) });
       const profile = scoped.get?.('profileContext')?.name || process.env.DSH_PROFILE || 'default';
       const stopEndpoint = publishEndpoint(scoped.webServer, endpointPath(home, profile), profile);
       // 一旦用户在被压制的会话里说话，就解除它的压制。
