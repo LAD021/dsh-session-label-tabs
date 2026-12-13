@@ -44,6 +44,29 @@ function removeShadow() {
   // 影子宿主是被强杀的，来不及删自己落盘的网页地址文件
   rmSync(join(dshHome, 'session-labels', `web-${SHADOW}.json`), { force: true });
 }
+let shadowPid = null;
+// 影子宿主和正式宿主共用 ~/.dsh/.credentials.yaml，启动期间会一遍遍拿它的写锁。强制结束影子宿主时它可能正持着锁，或者刚建好
+// 锁文件还没写下进程号；宿主的锁实现不接管没写完整的空锁，之后正式宿主也写不了这个文件，网页登录鉴权会整段 503（12-13 出过）。
+// 所以收尾时清一下：空锁、自己这个影子宿主留下的、持有者进程已经不在的，删掉；别的活进程持着的不动。
+async function clearStaleCredentialsLock() {
+  const lockPath = join(dshHome, '.credentials.yaml.lock');
+  const readHolder = () => {
+    if (!existsSync(lockPath)) return undefined;
+    const text = readFileSync(lockPath, 'utf8').trim(), pid = Number(text);
+    return text === '' || !Number.isInteger(pid) ? null : pid;
+  };
+  let holder = readHolder();
+  if (holder === undefined) return 'absent';
+  if (holder === null) {                              // 隔 300 毫秒再看一次，还没写完整就是没人认领的空锁
+    await sleep(300);
+    holder = readHolder();
+    if (holder === undefined) return 'absent';
+    if (holder === null) { rmSync(lockPath, { force: true }); return 'removed-empty'; }
+  }
+  const alive = () => { try { process.kill(holder, 0); return true; } catch { return false; } };
+  if (holder === shadowPid || !alive()) { rmSync(lockPath, { force: true }); return holder === shadowPid ? 'removed-own' : 'removed-dead'; }
+  return `held by ${holder}`;
+}
 /**
  * 影子 profile 用的配置补丁：不启动 MCP 服务器，停掉 dsh-credits。
  * 桌面配置里 basic-memory / playwright 两个 MCP 各要起一个进程；dsh-credits 每次启动都回放全部会话日志。
@@ -98,9 +121,12 @@ function prepareShadow() {
 async function startHost() {
   const outPath = join(tmpdir(), `dsh-e2e-${process.pid}.log`);
   const out = [];
+  // 宿主输出里有一行带令牌的地址：落盘时打码（内存里那份原样留着，下面取地址用），跑完见文件末尾的收尾
+  const flush = (extra = []) => writeFileSync(outPath, Buffer.concat([...out, ...extra]).toString('utf8').replace(/token=\S+/g, 'token=<redacted>'));
   const child = spawn(process.execPath, [cli, '--profile', SHADOW, '--port', '0', '--no-open'], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
-  child.stdout.on('data', chunk => { out.push(chunk); writeFileSync(outPath, Buffer.concat(out)); });
-  child.stderr.on('data', chunk => { writeFileSync(outPath, Buffer.concat([...out, chunk])); });
+  shadowPid = child.pid;
+  child.stdout.on('data', chunk => { out.push(chunk); flush(); });
+  child.stderr.on('data', chunk => { flush([chunk]); });
   const stop = () => { spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore' }); };
   const deadline = Date.now() + 150000;
   while (Date.now() < deadline) {
@@ -371,7 +397,13 @@ async function scenario(browser, url) {
     return time ? { text: time.textContent.trim(), display: getComputedStyle(time).display } : null;
   }).catch(() => null);
   const label = id => page.$eval(`[data-yxsl-snooze="${id}"]`, el => el.textContent).catch(() => null);
-  const releasedBadge = id => page.$(`[data-yxsl-released="${id}"]`).then(el => !!el).catch(() => false);
+  // 图标跟着页面的下一次重绘出来；机器满载时重绘会晚几百毫秒。只查一次就判的话会误报（12-13 满载时出过一次），所以最多等 4 秒
+  const releasedBadge = async id => {
+    for (const until = Date.now() + 4000; ; await sleep(100)) {
+      if (await page.$(`[data-yxsl-released="${id}"]`).then(el => !!el).catch(() => false)) return true;
+      if (Date.now() >= until) return false;
+    }
+  };
 
   // 裁判公式（独立于插件实现，按 docs/snooze.md）。侧栏的实时状态（等你回答 / 回合进行中）裁判读不到，隔离宿主里也没有。
   // 同一条规则分别用在置顶的和非置顶的会话上：没在跑的（旧→新）→ 被雪藏（先解锁在前）→ 等待中。
@@ -492,6 +524,7 @@ try {
   await browser?.close().catch(() => {});
   host?.stop();
   removeShadow();
+  console.log('凭据锁:', await clearStaleCredentialsLock());
 }
 // 收尾：把两个测试对象身上的「刚解除雪藏」标记还原成测试前的样子（原先没有就去掉，原先有就写回原值）
 if (tested) {
@@ -506,5 +539,7 @@ if (tested) {
   } finally { db.close(); }
 }
 const failed = results.filter(item => !item.pass);
+// 全过就把自己那份宿主日志删掉；有没过的留着排查（里面的令牌已打码，宿主也已停）
+if (!failed.length && host?.outPath) rmSync(host.outPath, { force: true });
 console.log(`\n端到端 ${results.length - failed.length}/${results.length} 通过`);
 process.exit(failed.length ? 1 : 0);
