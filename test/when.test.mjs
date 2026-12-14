@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseWhen, nextCutoff, businessStart, DAY_CUTOFF_HOUR } from '../lib/when.js';
+import { parseWhen, nextCutoff, businessStart, DAY_CUTOFF_HOUR, FOREVER } from '../lib/when.js';
 
 // 固定一个「深夜」时刻：23:55，业务日还是今天。
 const LATE = new Date(2026, 11, 6, 23, 55, 0, 0).getTime();
@@ -16,8 +16,10 @@ test('默认分界线是凌晨 4 点', () => {
 });
 
 test('不给时间就压到下一个 04:00', () => {
-  assert.equal(parseWhen('', LATE), nextCutoff(LATE));
-  assert.equal(parseWhen('   ', EARLY), nextCutoff(EARLY));
+  // 2026-12-14 用户口径：没说时间就是永久雪藏，不再默认压到下一个 04:00。
+  assert.equal(parseWhen('', LATE), FOREVER, '不给时间 = 永久');
+  assert.equal(parseWhen('   ', EARLY), FOREVER, '只给空格也算不给时间');
+  assert.equal(new Date(FOREVER).getFullYear(), 2100, '永久标记是个到不了的未来时刻（2100 年）');
 });
 
 test('明天 / 后天按 4 点分界算', () => {
