@@ -2,7 +2,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { rankSessions, rankPinned, runningIds, RUNNING_GRACE_MS, activeSnoozes, nextUnlock, unlockLabel, FOREVER, countable, sessionBand, rankFolders } from '../lib/rank.js';
+import { rankSessions, rankPinned, runningIds, RUNNING_GRACE_MS, activeSnoozes, nextUnlock, unlockLabel, FOREVER, countable, sessionBand, rankFolders,
+  folderState, folderHeldUntil, folderManualTags, withFolderSnoozes, effectiveSnoozes, folderTagIds, sessionTagIds } from '../lib/rank.js';
 
 const item = (sessionId, updatedAt, blank = false) => ({ sessionId, updatedAt, blank });
 const NOW = 1_000_000;
@@ -149,4 +150,64 @@ test('rankFolders：同一段里，按落在这一段里的会话中越久没动
 test('rankFolders：没有可见会话的文件夹都在最后、保持原顺序；order 之外的工作区不出现', () => {
   const out = rankFolders({ items: [item('x', 5)], byWorkspace: { x: 'w-x', y: 'w-not-listed' }, order: ['w-2', 'w-x', 'w-1'] });
   assert.deepEqual(out.order, ['w-x', 'w-2', 'w-1']);
+});
+
+// ── 文件夹自己的那一层（v1.4.0）──────────────────────────────────────────────────
+
+test('有效雪藏：会话自己的和所在文件夹的取晚的；到期的文件夹雪藏不算；没有文件夹雪藏时原样返回', () => {
+  const byWorkspace = { a1: 'w-a', a2: 'w-a', b1: 'w-b' };
+  const folders = { 'w-a': { snooze: NOW + 5000 }, 'w-b': { snooze: NOW - 1 } };
+  const own = { a1: NOW + 1000, b1: FOREVER };
+  const snoozes = withFolderSnoozes(own, folders, byWorkspace);
+  assert.deepEqual(snoozes, { a1: NOW + 5000, a2: NOW + 5000, b1: FOREVER }, 'a1 取晚的（文件夹的）；a2 从文件夹摊下来；b1 所在文件夹的已到期，只剩自己的永久');
+  assert.equal(withFolderSnoozes(own, {}, byWorkspace), own, '没有文件夹雪藏时不产生新对象');
+  assert.equal(withFolderSnoozes(own, undefined, undefined), own);
+  assert.equal(folderHeldUntil(folders, 'w-a', NOW), NOW + 5000);
+  assert.equal(folderHeldUntil(folders, 'w-b', NOW), 0, '到期的返回 0');
+  assert.equal(folderHeldUntil(folders, 'w-none', NOW), 0);
+  assert.equal(folderHeldUntil(undefined, 'w-a', NOW), 0);
+  assert.equal(folderState(folders, 'w-b'), folders['w-b']);
+  assert.equal(folderState(folders, 'w-none'), undefined);
+  assert.deepEqual(Object.fromEntries(effectiveSnoozes(own, folders, byWorkspace, NOW)), { a1: NOW + 5000, a2: NOW + 5000, b1: FOREVER });
+});
+
+test('文件夹雪藏摊到会话上：会话沉到「雪藏」段（先解锁的在前），到期回原位；不进进度统计', () => {
+  const items = [item('old', 100), item('new', 800), item('hold', 500)];
+  const byWorkspace = { old: 'w-a', new: 'w-b', hold: 'w-b' };
+  const folders = { 'w-a': { snooze: NOW + 3000 } };
+  const snoozes = withFolderSnoozes({ hold: FOREVER }, folders, byWorkspace);
+  assert.deepEqual(rankSessions({ items, snoozes, now: NOW }), ['new', 'old', 'hold']);
+  assert.deepEqual(rankSessions({ items, snoozes, now: NOW + 3000 }), ['old', 'new', 'hold'], '到点回原位');
+  assert.deepEqual(countable(['old', 'new', 'hold'], snoozes, NOW), ['new']);
+  assert.equal(sessionBand(item('old', 100), { snoozes, now: NOW }), 3);
+  assert.equal(sessionBand(item('old', 100), { snoozes, now: NOW + 3000 }), 1);
+});
+
+test('有效标签：文件夹 = 手动设的，否则里面会话标签的并集；会话 = 自己的 + 文件夹手动打的', () => {
+  const assignments = { a1: ['t1', 't2'], a2: ['t2'], a3: [] };
+  assert.deepEqual(folderTagIds({ folders: {}, assignments, workspaceId: 'w-a', sessionIds: ['a1', 'a2', 'a3'] }), ['t1', 't2'], '自动汇总：并集、去重');
+  assert.deepEqual(folderTagIds({ folders: { 'w-a': { tags: ['t3', 't1'] } }, assignments, workspaceId: 'w-a', sessionIds: ['a1'] }), ['t3', 't1'], '手动设过就用手动的，不再看会话');
+  assert.deepEqual(folderTagIds({ folders: { 'w-a': { tags: [] } }, assignments, workspaceId: 'w-a', sessionIds: ['a1'] }), [], '手动设成空 = 一个都不要');
+  assert.equal(folderManualTags({}, 'w-a'), null);
+  assert.deepEqual(folderManualTags({ 'w-a': { tags: [] } }, 'w-a'), []);
+  assert.deepEqual(sessionTagIds({ folders: {}, assignments, sessionId: 'a1', workspaceId: 'w-a' }), ['t1', 't2'], '文件夹自动汇总时不往回加');
+  assert.deepEqual(sessionTagIds({ folders: { 'w-a': { tags: ['t3', 't2'] } }, assignments, sessionId: 'a2', workspaceId: 'w-a' }), ['t2', 't3'], '自己的在前，文件夹手动打的补在后面');
+  assert.deepEqual(sessionTagIds({ folders: { 'w-a': { tags: ['t3'] } }, assignments, sessionId: 'a1', workspaceId: 'w-b' }), ['t1', 't2'], '别的文件夹的标签不相干');
+  assert.deepEqual(sessionTagIds({ assignments, sessionId: 'none', workspaceId: 'w-a' }), []);
+});
+
+test('rankFolders：文件夹自己置顶的排在所有文件夹前面；自己雪藏的落在「雪藏」段，里面的会话不再决定它在哪一段', () => {
+  const items = [item('p', 900), item('x', 100), item('y', 800), item('z', 50)];
+  const byWorkspace = { p: 'w-pin-session', x: 'w-held', y: 'w-pinned', z: 'w-run' };
+  const order = ['w-held', 'w-pin-session', 'w-pinned', 'w-run', 'w-held-forever', 'w-empty'];
+  const folders = { 'w-pinned': { pinned: true }, 'w-held': { snooze: NOW + 2000 }, 'w-held-forever': { snooze: FOREVER }, 'w-run': { pinned: true } };
+  const out = rankFolders({ items, byWorkspace, order, pinned: ['p'], running: new Set(['z']), now: NOW, folders });
+  // 「雪藏」段里和别的段一样按越久没动越靠上（不按解锁时间）：没有会话的 w-held-forever 排最前，有 x（100）的 w-held 随后
+  assert.deepEqual(out.order, ['w-pinned', 'w-run', 'w-pin-session', 'w-held-forever', 'w-held', 'w-empty']);
+  assert.deepEqual(out.bands, { 'w-pinned': 0, 'w-run': 0, 'w-pin-session': 0, 'w-held': 3, 'w-held-forever': 3, 'w-empty': 9 });
+  // 自己的雪藏到期：回到按里面的会话排（x 是久没动的 → 没在跑的段，排在有置顶会话的后面）
+  const due = rankFolders({ items, byWorkspace, order, pinned: ['p'], running: new Set(['z']), now: NOW, folders: { 'w-held': { snooze: NOW - 1 } } });
+  assert.deepEqual(due.order, ['w-pin-session', 'w-held', 'w-pinned', 'w-run', 'w-held-forever', 'w-empty']);
+  // 没有文件夹那一层时和以前一样（y 只是个久没动的会话，w-pinned 不再置顶）
+  assert.deepEqual(rankFolders({ items, byWorkspace, order, pinned: ['p'], running: new Set(['z']), now: NOW }).order, ['w-pin-session', 'w-held', 'w-pinned', 'w-run', 'w-held-forever', 'w-empty']);
 });

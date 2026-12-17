@@ -43,13 +43,30 @@ function clockDate() {
   return clock;
 }
 
-function fakeRow(key, attrs = {}) {
+// 假的页面元素：记下写上去的类名、样式变量，供断言（文件夹标题的色点和着色就是靠这些看出来的）
+function fakeElement(tag = 'span') {
+  const classes = new Set(), props = new Map();
+  return {
+    tag, isConnected: true, classes, props,
+    classList: {
+      add: (...names) => names.forEach(name => classes.add(name)),
+      remove: (...names) => names.forEach(name => classes.delete(name)),
+      contains: name => classes.has(name),
+      toggle: (name, force) => { const on = force === undefined ? !classes.has(name) : !!force; if (on) classes.add(name); else classes.delete(name); return on; },
+    },
+    style: { setProperty: (name, value) => props.set(name, String(value)), removeProperty: name => props.delete(name) },
+  };
+}
+
+// 文件夹行：title 是行里的标题元素（官方 DOM：span.slot.folder、span.slot.chevron、span.projectText > span.title、span.rowActions）
+function fakeRow(key, attrs = {}, title = fakeElement()) {
   const values = { 'data-row-key': key, ...attrs };
   return {
-    values, isConnected: true, classList: { add() {}, remove() {} }, style: { setProperty() {}, removeProperty() {} },
+    ...fakeElement('div'), title, values,
     getAttribute: name => (name in values ? values[name] : null),
     setAttribute: (name, value) => { values[name] = String(value); },
     removeAttribute: name => { delete values[name]; },
+    querySelector: () => title,
   };
 }
 
@@ -82,6 +99,8 @@ async function boot({ storage = new Map(), view = GROUPED, payload = PAYLOAD, ca
   const folderRows = [];
   const handlers = new Map();
   const notifies = [];
+  // 插件往宿主登记的东西：右键菜单（registrations）、菜单里打开的选择器（opens）、发往宿主的写操作（posts）、挂进插槽的组件（registered）
+  const registrations = [], opens = [], posts = [], registered = new Map();
   let state = view;
   const listeners = new Set();
   const bound = { getSnapshot: () => state, subscribe: fn => { listeners.add(fn); return () => listeners.delete(fn); },
@@ -100,8 +119,9 @@ async function boot({ storage = new Map(), view = GROUPED, payload = PAYLOAD, ca
     sessionStorage: { getItem: () => null, setItem() {} },
     MutationObserver: class { observe() {} disconnect() {} },
     queueMicrotask: fn => fn(),
-    fetch: async () => ({ ok: true, json: async () => ({ ...structuredClone(payload), sessions: structuredClone(catalog) }) }),
-    setInterval: () => 0, clearInterval: () => {}, console, setTimeout: () => 0, clearTimeout: () => {}, structuredClone, JSON, Math, Date: clock.Date, URL, Promise, Array, Object,
+    // 宿主：写操作只记下来，回给客户端的永远是同一份快照（真改数据的行为在 store.test.mjs 里测）
+    fetch: async (_url, init) => { if (init?.method === 'POST') posts.push(JSON.parse(init.body)); return { ok: true, json: async () => ({ ...structuredClone(payload), sessions: structuredClone(catalog) }) }; },
+    setInterval: () => 0, clearInterval: () => {}, console, setTimeout: () => 0, clearTimeout: () => {}, structuredClone, JSON, Math, Date: clock.Date, URL, Promise, Array, Object, CSS: { escape: value => value },
   };
   sandbox.globalThis = sandbox;
   vm.runInNewContext(source, sandbox, { filename: 'client.js' });
@@ -131,12 +151,16 @@ async function boot({ storage = new Map(), view = GROUPED, payload = PAYLOAD, ca
     effect: fn => { fn(); return () => {}; },
     get: () => ({ admit: () => ({}) }),
     slots: {
-      inject(name, callback) { if (name === 'sidebar.workspaces') callback(); return () => {}; },
-      register() { return () => {}; },
+      inject(_name, callback) { callback(); return () => {}; },
+      register(definition, component) { registered.set(definition.name + ':' + (definition.key || ''), component); return () => {}; },
       entries(name) { return name === 'sidebar.workspaces' ? [original] : []; },
       subscribe() { return () => {}; },
     },
-    contextMenus: { register: () => () => {}, close() {}, notify: message => notifies.push(message), open() {}, active: null },
+    contextMenus: {
+      register: definition => { registrations.push(definition); return () => {}; },
+      close() {}, open: (target, at) => opens.push({ target, at }), active: null,
+      notify: (message, success) => notifies.push({ message, success }),
+    },
     uiWorkspace: {},
   };
   module.apply(ctx);
@@ -184,13 +208,26 @@ async function boot({ storage = new Map(), view = GROUPED, payload = PAYLOAD, ca
     return tree;
   };
   return {
-    module, live, statuses, workspaces, notifies, folderRows, find, draw, flush, advance: clock.advance, dragged,
+    module, live, statuses, workspaces, notifies, registrations, opens, posts, registered, folderRows, find, draw, flush, advance: clock.advance, dragged,
     props: () => passed,
     // 传给官方组件的文件夹顺序（文字）
     orderSeen: () => [...passed.useWorkspaces(value => value).items].map(item => item.workspaceId).join(','),
     view: () => state,
     setView: next => bound.store.set(next),
     addRow: (key, attrs) => { const row = fakeRow(key, attrs); folderRows.push(row); return row; },
+    // 文件夹行的右键菜单此刻有哪些项：[{ id, label, disabled, run }]
+    folderMenu: (workspaceId, displayTitle = workspaceId) => {
+      const menu = registrations.find(item => item.target === 'workspace');
+      assert.ok(menu, '没有登记文件夹行的右键菜单');
+      return menu.resolve({ workspaceId, path: 'E:\\work\\' + workspaceId, displayTitle });
+    },
+    // 画一个挂进插槽的组件（比如标签选择器）。targetValue 是菜单带的值。
+    paint: (name, targetValue) => {
+      const component = registered.get(name);
+      assert.ok(component, '没有挂进插槽：' + name);
+      React.__enter(component);
+      return render(component({ target: { value: targetValue } }));
+    },
     // 用户点了文件夹行：expandedBefore 是点之前它是不是展开的（官方把状态写在 aria-expanded 上）
     clickFolder: (key, expandedBefore) => handlers.get('click:capture')({ target: { closest: () => fakeRow('workspace:' + key, { 'aria-expanded': expandedBefore ? 'true' : 'false' }) } }),
     rail: (tree, title) => find(tree, node => String(node?.className || '').includes('yxsl-railitem') && node.props?.title === title)[0],
@@ -326,7 +363,7 @@ test('文件夹自动排序时拖动文件夹：不发给宿主，提示原因',
   app.draw();
   await app.props().actions.insertWorkspaceBefore('w-run', 'w-pin');
   assert.equal(app.dragged.length, 0, '不该请宿主改工作区顺序');
-  assert.match(app.notifies.at(-1), /文件夹优先/);
+  assert.match(app.notifies.at(-1).message, /文件夹优先/);
 });
 
 test('关掉「文件夹优先」：顺序、分组方式、拖动都保持官方原样', async () => {
@@ -363,4 +400,181 @@ test('按工作区树：命中的子文件夹要把祖先一起留下，其余�
   assert.equal(json(app.module.folderSummary(null)), json({ text: '', state: 'idle' }));
   assert.equal(json(app.module.folderSummary({ total: 5, running: 2, waiting: 1, held: 0 })), json({ text: '等你 1 · 在跑 2/5', state: 'running' }));
   assert.equal(json(app.module.folderSummary({ total: 3, running: 0, waiting: 1, held: 2 })), json({ text: '等你 1', state: 'waiting' }));
+});
+
+// ── v1.4.0：文件夹有自己的标签、置顶、雪藏（用户 2026-12-17：「把会话和文件夹用同样的逻辑来管理」）──────────
+// 多一个开了颜色的标签「紧急」，打在在跑的会话上：文件夹行的色点和着色靠它看出来
+const COLORED = { ...PAYLOAD, tags: [...PAYLOAD.tags, { id: 't-red', name: '紧急', color: '#FF3B30', icon: '', showInSidebar: true, showColor: true }],
+  assignments: { ...PAYLOAD.assignments, 's-run': ['t-maint', 't-red'] } };
+const VISIBLE = { ...CATALOG, visible: CATALOG.items.map(item => item.sessionId) };
+const sorted = ids => [...ids].sort().join(',');
+
+test('文件夹自己雪藏 / 置顶：行上写解锁时间和图钉，自己排到「雪藏」段 / 最前；里面的会话都算雪藏，不自动展开', async () => {
+  const until = 1_700_000_600_000;   // 时钟（1_700_000_000_000）之后 10 分钟
+  const app = await boot({ payload: { ...PAYLOAD, folders: { 'w-idle': { snooze: until, note: '等评审' }, 'w-pin': { pinned: true }, 'w-empty': { snooze: FOREVER } } } });
+  const rows = Object.fromEntries(RANKED_ORDER.map(id => [id, app.addRow('workspace:' + id)]));
+  // 雪藏的文件夹里有在等你处理的：照样不展开、不列「等你」
+  app.statuses.set('s-idle', { pendingInteraction: { kind: 'question' } });
+  app.live.byId['s-run'].running = true;
+  app.draw();
+  // 自己置顶的最前 → 在跑的 → 雪藏的（和别的段一样越久没动越靠上：没有会话的 w-empty 最前，然后是带 100 的 w-idle、带 500 的 w-hold）
+  assert.equal(app.orderSeen(), 'w-pin,w-run,w-empty,w-idle,w-hold');
+  const { day, time } = app.module.unlockParts(until);
+  assert.equal(rows['w-idle'].getAttribute('data-yxsl-fold'), '雪藏 · ' + day + time + ' 解锁');
+  assert.equal(rows['w-idle'].getAttribute('data-yxsl-foldstate'), 'held');
+  assert.equal(rows['w-empty'].getAttribute('data-yxsl-fold'), '雪藏 · 永久', '空文件夹自己雪藏了也显示');
+  assert.equal(rows['w-idle'].getAttribute('data-yxsl-foldpin'), null);
+  assert.equal(rows['w-pin'].getAttribute('data-yxsl-foldpin'), '1');
+  assert.equal(rows['w-pin'].getAttribute('data-yxsl-fold'), null, '置顶的文件夹没有别的状态时只显示图钉');
+  for (const id of ['w-run', 'w-hold', 'w-empty']) assert.equal(rows[id].getAttribute('data-yxsl-foldpin'), null);
+  assert.equal(app.view().groupExpansion['w-idle'], undefined, '雪藏的文件夹不自动展开');
+  assert.equal(app.view().groupExpansion['w-run'], true, '在跑的文件夹照常自动展开');
+
+  // 到点解除：文件夹回到「等你」那一段，行上的雪藏文字换成「等你」
+  app.advance(600_000);
+  app.draw();
+  assert.equal(rows['w-idle'].getAttribute('data-yxsl-fold'), '等你 1');
+  assert.equal(rows['w-idle'].getAttribute('data-yxsl-foldstate'), 'waiting');
+  assert.equal(rows['w-idle'].getAttribute('data-yxsl-foldpin'), null);
+  // 这时它是久没动的：回到最前面的普通段；还雪藏着的（w-empty、w-hold）按原序留在「雪藏」段
+  assert.equal(app.orderSeen(), 'w-pin,w-idle,w-run,w-empty,w-hold');
+});
+
+test('文件夹雪藏摊到里面的会话上：单列表里会话沉到「雪藏」段（智能排序），页签的进度统计不计入', async () => {
+  const until = 1_700_000_600_000;
+  const app = await boot({ catalog: VISIBLE, view: { ...GROUPED, groupBy: 'flat' }, storage: new Map([[NS + ':folder.migrated', '1'], [NS + ':tidy', '1']]),
+    payload: { ...PAYLOAD, folders: { 'w-idle': { snooze: until, note: '等评审' } } } });
+  // 智能排序在单列表下写的是官方视图存储里的总顺序（不含置顶的 s-pin）
+  const flatOrder = () => [...(app.view().sessionOrderByAccount['__flat_session_order__'] || [])].join(',');
+  let tree = app.draw();
+  // w-idle 雪藏后 s-idle 沉到雪藏段，排在 s-hold 前面（先解锁的在前）
+  assert.equal(flatOrder(), 's-run,s-idle,s-hold');
+  assert.equal(app.rail(tree, '全部').props['aria-label'], '全部，正在运行 0/2（0%），已雪藏 2 条不计入');
+  app.advance(600_000);
+  tree = app.draw();
+  assert.equal(flatOrder(), 's-idle,s-run,s-hold', '到点回到原位（久没动的在前）');
+  assert.equal(app.rail(tree, '全部').props['aria-label'], '全部，正在运行 0/3（0%），已雪藏 1 条不计入');
+});
+
+test('文件夹手动打的标签算整个文件夹的：筛选时文件夹留下、里面的会话都显示；自动汇总的文件夹只按会话自己的标签筛', async () => {
+  // w-idle 手动打上「维护」（里面的 s-idle 自己没有）；w-run 自动汇总（里面的 s-run 自己带「维护」）；w-pin 自动汇总、里面没有带标签的会话
+  const app = await boot({ catalog: VISIBLE, payload: { ...PAYLOAD, folders: { 'w-idle': { tags: ['t-maint'] } } } });
+  let tree = app.draw();
+  assert.equal(app.rail(tree, '维护').props['aria-label'], '维护，正在运行 0/2（0%），已雪藏 1 条不计入', '统计也算上文件夹手动打的标签（s-run 自己带的 + s-idle 从文件夹带上的）');
+  app.rail(tree, '维护').props.onClick();
+  tree = app.draw();
+  const rule = app.hideRule(tree) ?? '';
+  assert.ok(!rule.includes('workspace:w-idle'), '文件夹自己带这个标签，整个文件夹留下');
+  assert.ok(!rule.includes('workspace:w-run'), '里面有会话带这个标签');
+  for (const id of ['w-pin', 'w-hold', 'w-empty']) assert.ok(rule.includes(`[data-row-key="workspace:${id}"]`), '应藏起 ' + id);
+  assert.equal(sorted(app.props().useSessions(value => value.ids)), 's-idle,s-run', '手动打在文件夹上的标签，里面的会话都算带上');
+  // 「未打标」：带上了文件夹标签的会话不算未打标，它所在的文件夹也跟着藏
+  app.rail(tree, '未打标').props.onClick();
+  tree = app.draw();
+  assert.equal(sorted(app.props().useSessions(value => value.ids)), 's-hold,s-pin', '只有自己没标签、文件夹也没手动打标的会话留下');
+  assert.ok((app.hideRule(tree) ?? '').includes('[data-row-key="workspace:w-idle"]'));
+  // 手动设成「一个都不要」的文件夹：里面的会话只按自己的标签算
+  const bare = await boot({ payload: { ...PAYLOAD, assignments: { ...PAYLOAD.assignments, 's-idle': ['t-maint'] }, folders: { 'w-idle': { tags: [] } } } });
+  tree = bare.draw();
+  bare.rail(tree, '维护').props.onClick();
+  tree = bare.draw();
+  assert.equal(sorted(bare.props().useSessions(value => value.ids)), 's-idle,s-run', '文件夹手动去掉的标签不从会话上摘掉');
+  assert.ok(!(bare.hideRule(tree) ?? '').includes('workspace:w-idle'), '里面有命中的会话，文件夹留下');
+});
+
+test('文件夹右键菜单：标签、置顶 / 取消置顶、解除雪藏（只在雪藏时出现）；宿主半边还是旧版时一项都不出', async () => {
+  const app = await boot({ payload: { ...PAYLOAD, folders: { 'w-idle': { snooze: FOREVER }, 'w-pin': { pinned: true } } } });
+  app.draw();
+  const held = app.folderMenu('w-idle', '闲着的文件夹'), pinned = app.folderMenu('w-pin');
+  const ids = items => [...items].map(item => item.id).join(',');
+  assert.equal(ids(held), 'tags,pin,unsnooze');
+  assert.equal(ids(pinned), 'tags,pin', '没雪藏的没有「解除雪藏」');
+  assert.equal(pinned.find(item => item.id === 'pin').label, '取消置顶');
+  assert.equal(held.find(item => item.id === 'pin').label, '置顶');
+  assert.equal(ids(app.folderMenu('w-run')), 'tags,pin');
+  assert.equal(ids(app.folderMenu('w-empty')), 'tags,pin', '空文件夹（没雪藏）也是这两项');
+  // 「标签」在这个文件夹行上打开标签选择器
+  held[0].run();
+  assert.equal(json(app.opens.at(-1).target), json({ kind: NS, value: { workspaceId: 'w-idle', displayTitle: '闲着的文件夹' } }));
+  // 置顶 / 解除雪藏：发给宿主的是对应操作，解除后提示一句
+  await pinned.find(item => item.id === 'pin').run();
+  assert.equal(json(app.posts.at(-1)), json({ op: 'folderPin', workspaceId: 'w-pin', pinned: false }));
+  assert.equal(app.notifies.length, 0, '置顶不弹提示');
+  await held.find(item => item.id === 'unsnooze').run();
+  assert.equal(json(app.posts.at(-1)), json({ op: 'folderUnsnooze', workspaceId: 'w-idle' }));
+  assert.deepEqual(app.notifies.at(-1), { message: '已解除「闲着的文件夹」的雪藏', success: true });
+  // 宿主半边还是旧版（快照里没有 folders）：三项都不出现，免得点了报错
+  const old = await boot({ payload: { revision: 3, appearance: 'tint', tags: PAYLOAD.tags, assignments: PAYLOAD.assignments, snoozes: PAYLOAD.snoozes } });
+  old.draw();
+  assert.equal(old.folderMenu('w-idle').length, 0);
+});
+
+test('文件夹的标签选择器：列的是有效标签（自动汇总 / 手动），点一下在有效标签的基础上加减、整份写回；下面有「改回自动汇总」', async () => {
+  // w-run 自动汇总：里面的 s-run 带「维护」「紧急」；w-idle 手动设过（一个都不要）
+  const app = await boot({ payload: { ...COLORED, folders: { 'w-idle': { tags: [] } } } });
+  app.draw();
+  const checks = workspaceId => {
+    const picker = app.paint('contextMenu.content:' + NS, { workspaceId, displayTitle: workspaceId });
+    return { picker, rows: app.find(picker, node => node.type === 'button' && node.props?.role === 'menuitemcheckbox') };
+  };
+  const auto = checks('w-run'), manual = checks('w-idle');
+  assert.equal(auto.picker.props['aria-label'], '修改文件夹标签');
+  assert.equal([...auto.rows].map(row => [row.children[1]?.children, row.props['aria-checked']].join('=')).join('|'), '维护=true|紧急=true');
+  assert.ok(JSON.stringify(auto.picker).includes('自动汇总自文件夹里的会话'), '自动汇总的要说明「改一下就改成手动」');
+  assert.equal([...manual.rows].map(row => row.props['aria-checked']).join(','), 'false,false');
+  assert.ok(JSON.stringify(manual.picker).includes('手动维护的标签'));
+  // 写操作是排队发的（连点不丢），等一轮再读
+  const settle = () => new Promise(resolve => setImmediate(resolve));
+  const posted = async () => { await settle(); return json(app.posts.at(-1)); };
+  // 手动「一个都不要」的文件夹点「维护」：写回 [维护]
+  manual.rows[0].props.onClick({ stopPropagation() {} });
+  assert.equal(await posted(), json({ op: 'folderTags', workspaceId: 'w-idle', tagIds: ['t-maint'] }));
+  // 自动汇总的文件夹去掉「紧急」：在并集的基础上减，写回 [维护]（从此改成手动）
+  auto.rows[1].props.onClick({ stopPropagation() {} });
+  assert.equal(await posted(), json({ op: 'folderTags', workspaceId: 'w-run', tagIds: ['t-maint'] }));
+  // 连点两个不丢：排队逐个发
+  manual.rows[0].props.onClick({ stopPropagation() {} });
+  manual.rows[1].props.onClick({ stopPropagation() {} });
+  await settle();
+  assert.equal(json(app.posts.slice(-2)), json([{ op: 'folderTags', workspaceId: 'w-idle', tagIds: ['t-maint'] }, { op: 'folderTags', workspaceId: 'w-idle', tagIds: ['t-red'] }]));
+  // 选择器下面：新建（建好打在这个文件夹上）、改回自动汇总（只在手动时出现）、完成；会话的还是原来三项
+  const menu = app.registrations.find(item => item.target === NS);
+  assert.equal([...menu.resolve({ workspaceId: 'w-idle' })].map(item => item.id).join(','), 'create,auto,done');
+  assert.equal([...menu.resolve({ workspaceId: 'w-run' })].map(item => item.id).join(','), 'create,done');
+  assert.equal([...menu.resolve({ sessionId: 's-run' })].map(item => item.id).join(','), 'create,clear,done');
+  menu.resolve({ workspaceId: 'w-idle' }).find(item => item.id === 'auto').run();
+  assert.equal(await posted(), json({ op: 'folderAuto', workspaceId: 'w-idle' }));
+});
+
+test('文件夹行上的标签：标题按主标签着色、后面画色点（关了颜色的标签只着色不画点）；标签没了、或关掉文件夹优先，就还原', async () => {
+  const app = await boot({ payload: { ...COLORED, folders: { 'w-pin': { tags: ['t-red'] } } } });
+  const rows = Object.fromEntries(RANKED_ORDER.map(id => [id, app.addRow('workspace:' + id)]));
+  app.draw();
+  // w-run 自动汇总出「维护」（关了颜色）「紧急」；w-pin 手动打上「紧急」
+  for (const id of ['w-run', 'w-pin']) {
+    const title = rows[id].title;
+    assert.ok(title.classes.has('yxsl-foldtags'), id);
+    assert.equal(title.props.get('--yxsl-ntags'), '1', id + ' 只画一个点');
+    assert.equal(title.props.get('--yxsl-t1'), '#FF3B30');
+    assert.equal(title.props.get('--yxsl-t2'), 'transparent');
+    assert.ok(title.classes.has('yxsl-title-color'), id + ' 标题按主标签着色');
+    assert.equal(title.props.get('--yxsl-color'), '#FF3B30');
+  }
+  for (const id of ['w-idle', 'w-hold', 'w-empty']) assert.equal(rows[id].title.classes.has('yxsl-foldtags'), false, id + ' 没有标签');
+  // 显示方式切成「标签符号」：只画点，不着色
+  const marks = await boot({ payload: { ...COLORED, appearance: 'marks' } });
+  const row = marks.addRow('workspace:w-run');
+  marks.draw();
+  assert.equal(row.title.props.get('--yxsl-ntags'), '1');
+  assert.equal(row.title.classes.has('yxsl-title-color'), false);
+  // 关掉「文件夹优先」（设置里的开关）：色点和着色都撤掉，行上的属性清空
+  const settings = app.paint('settings.section:');
+  app.find(settings, node => node.type === 'input' && node.props?.type === 'checkbox')[0].props.onChange({ target: { checked: false } });
+  app.draw();
+  for (const id of ['w-run', 'w-pin']) {
+    assert.equal(rows[id].title.classes.has('yxsl-foldtags'), false);
+    assert.equal(rows[id].title.classes.has('yxsl-title-color'), false);
+    assert.equal(rows[id].title.props.size, 0, '样式变量清干净');
+  }
+  assert.equal(rows['w-pin'].getAttribute('data-yxsl-foldpin'), null);
 });

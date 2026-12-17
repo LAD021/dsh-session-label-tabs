@@ -25,16 +25,25 @@ window.__ModuleLoader__.load({
     const EMPTY = { revision: -1, tags: [], assignments: {}, appearance: 'tint' };
     const own = (value, key) => Object.prototype.hasOwnProperty.call(value, key);
     const idsFor = (state, id) => own(state.assignments, id) ? state.assignments[id] : [];
-    function matches(state, id, filter) {
-      const ids = idsFor(state, id);
+    // 文件夹（工作区）手动打的标签；没手动设过（自动汇总）返回 null。
+    const folderManual = (state, workspaceId) => Array.isArray(state.folders?.[workspaceId]?.tags) ? state.folders[workspaceId].tags : null;
+    // 会话的有效标签：自己的，加上所在文件夹手动打的（整个文件夹的标签）。不给文件夹就只看自己的。
+    function tagsOf(state, id, workspaceId) {
+      const mine = idsFor(state, id), manual = workspaceId ? folderManual(state, workspaceId) : null;
+      return manual && manual.length ? [...new Set([...mine, ...manual])] : mine;
+    }
+    // 宿主半边支持文件夹标签 / 雪藏 / 置顶：快照里带 folders 这一块才算（旧宿主不带）。
+    const foldersSupported = state => !!state && typeof state.folders === 'object' && state.folders !== null;
+    function matches(state, id, filter, workspaceId) {
+      const ids = tagsOf(state, id, workspaceId);
       if (filter.untagged) return !ids.length;
       if (!filter.ids.length) return true;
       return filter.mode === 'all' ? filter.ids.every(tag => ids.includes(tag)) : filter.ids.some(tag => ids.includes(tag));
     }
-    function filterSnapshot(snapshot, state, filter) {
+    function filterSnapshot(snapshot, state, filter, workspaceOf) {
       if (!filter.untagged && !filter.ids.length) return snapshot;
       if (!Array.isArray(snapshot?.ids) || !snapshot.byId) return snapshot;
-      const ids = snapshot.ids.filter(id => snapshot.byId[id]?.blank || matches(state, id, filter));
+      const ids = snapshot.ids.filter(id => snapshot.byId[id]?.blank || matches(state, id, filter, workspaceOf?.[id]));
       return { ...snapshot, ids, byId: Object.fromEntries(ids.map(id => [id, snapshot.byId[id]])) };
     }
     const filterActive = f => f.untagged || f.ids.length > 0;
@@ -89,6 +98,9 @@ window.__ModuleLoader__.load({
     //   → 等待中
     // 每一段内部都按「越久没动越靠上」排。到点的雪藏不算雪藏，会话立刻回到它该在的段。
     // 「正在跑」只看回合是否在飞，不看目标状态：目标 active 只说明目标启用着，停下、重启后都还是 active。
+    //
+    // 文件夹（工作区）和会话走同一条阶梯（rankFolders）。文件夹自己还有一层手动状态——标签、雪藏、置顶
+    // （state.folders）——有效雪藏、有效标签怎么算，都在下面「文件夹自己的那一层」那一段。
 
     /** 还没到期的雪藏：会话 id → 解锁毫秒时间戳。 */
     function activeSnoozes(snoozes, now = Date.now()) {
@@ -133,6 +145,76 @@ window.__ModuleLoader__.load({
       if (isForever(until)) return '（永久雪藏）';
       const { day, time } = unlockParts(until);
       return `（${day}${time} 解锁）`;
+    }
+
+    // ── 文件夹（工作区）自己的那一层：手动标签、雪藏、置顶 ──────────────────────────
+    // 用户 2026-12-17：「我们把会话和文件夹用同样的逻辑来管理」；上午对另一个会话说的
+    // 「你先让他们继承标签，然后我来修改」「如果里面有任务，那么就用和那个任务那个对话同款的标签」。
+
+    /** 文件夹自己的那一层（state.folders[工作区 id]）；没有就返回 undefined。 */
+    function folderState(folders, workspaceId) {
+      const folder = folders?.[workspaceId];
+      return folder && typeof folder === 'object' ? folder : undefined;
+    }
+
+    /** 文件夹被雪藏且还没到期：返回解锁时刻；否则 0。 */
+    function folderHeldUntil(folders, workspaceId, now = Date.now()) {
+      const until = Number(folderState(folders, workspaceId)?.snooze);
+      return Number.isFinite(until) && until > now ? until : 0;
+    }
+
+    /** 文件夹手动设的标签列表；没手动设过（自动汇总）返回 null。空数组是「手动、一个都不要」。 */
+    function folderManualTags(folders, workspaceId) {
+      const tags = folderState(folders, workspaceId)?.tags;
+      return Array.isArray(tags) ? tags : null;
+    }
+
+    /**
+     * 把文件夹的雪藏摊到它里面的会话上：会话取「自己的」和「所在文件夹的」里面晚的那个。
+     * 只做加法、不看时间（到没到期由用的人按 now 判断），过期条目留着，和会话雪藏一个口径。
+     * 没有任何文件夹雪藏时原样返回传入的 snoozes。
+     * @param byWorkspace { 会话 id: 工作区 id }
+     */
+    function withFolderSnoozes(snoozes, folders, byWorkspace) {
+      if (!folders || !byWorkspace) return snoozes;
+      let out;
+      for (const [sessionId, key] of Object.entries(byWorkspace)) {
+        const until = folderHeldUntil(folders, key, 0);
+        if (!until || Number(snoozes?.[sessionId]) >= until) continue;
+        out ??= { ...snoozes };
+        out[sessionId] = until;
+      }
+      return out ?? snoozes;
+    }
+
+    /** 还没到期的雪藏（含文件夹摊下来的）：会话 id → 解锁时刻。 */
+    function effectiveSnoozes(snoozes, folders, byWorkspace, now = Date.now()) {
+      return activeSnoozes(withFolderSnoozes(snoozes, folders, byWorkspace), now);
+    }
+
+    /**
+     * 文件夹的有效标签：手动设过就用手动的，否则是里面会话标签的并集。
+     * @param sessionIds 这个文件夹里的会话
+     * @returns 标签 id 数组（去重）；一个都没有返回空数组
+     */
+    function folderTagIds({ folders, assignments = {}, workspaceId, sessionIds = [] }) {
+      const manual = folderManualTags(folders, workspaceId);
+      if (manual) return [...manual];
+      const out = new Set();
+      for (const id of sessionIds) for (const tag of assignments[id] ?? []) out.add(tag);
+      return [...out];
+    }
+
+    /**
+     * 会话的有效标签：自己的，加上所在文件夹手动打的（整个文件夹的标签）。
+     * 文件夹是自动汇总时不往回加——那只是它里面会话标签的并集，加回去等于什么都没加。
+     * @returns 标签 id 数组（去重）
+     */
+    function sessionTagIds({ folders, assignments = {}, sessionId, workspaceId }) {
+      const out = [...(assignments[sessionId] ?? [])];
+      const manual = folderManualTags(folders, workspaceId);
+      if (manual) for (const tag of manual) if (!out.includes(tag)) out.push(tag);
+      return out;
     }
 
     /**
@@ -219,6 +301,26 @@ window.__ModuleLoader__.load({
     }
 
     /**
+     * 一个会话落在哪一段（置顶不算，由调用方先分出去）：
+     *   1 没在跑的 → 2 正在跑 → 3 被雪藏 → 4 等待中。空白会话不参与，返回 undefined。
+     * 判定优先级：等待中 > 雪藏 > 在跑 > 没在跑。
+     * @param held 还没到期的雪藏（Map，可以含文件夹摊下来的）
+     */
+    function bandOf(item, { waiting, running }, held) {
+      if (!item || item.blank) return undefined;
+      const id = item.sessionId;
+      if (waiting.has(id)) return 4;
+      if (held.has(id)) return 3;
+      if (running.has(id)) return 2;
+      return 1;
+    }
+
+    // pinned 可以是数组，也可以是集合（客户端里置顶是 Set）。不写 instanceof：客户端和测试不在同一个 realm，跨域的 Set 认不出来。
+    function isPinned(pinned, id) {
+      return typeof pinned?.has === 'function' ? pinned.has(id) : Array.isArray(pinned) ? pinned.includes(id) : false;
+    }
+
+    /**
      * 一个会话现在落在哪一段，分法与 orderOf 相同：
      *   0 置顶 → 1 没在跑的 → 2 正在跑 → 3 被雪藏 → 4 等待中。空白会话不参与，返回 undefined。
      * @param item    { sessionId, updatedAt, blank }
@@ -226,39 +328,47 @@ window.__ModuleLoader__.load({
      */
     function sessionBand(item, { pinned = [], waiting = new Set(), snoozes = {}, running = new Set(), now = Date.now() }) {
       if (!item || item.blank) return undefined;
-      const id = item.sessionId;
-      // pinned 可以是数组，也可以是集合（客户端里置顶是 Set）。不写 instanceof：客户端和测试不在同一个 realm，跨域的 Set 认不出来。
-      const isPinned = typeof pinned?.has === 'function' ? pinned.has(id) : Array.isArray(pinned) ? pinned.includes(id) : false;
-      if (isPinned) return 0;
-      if (waiting.has(id)) return 4;
-      if (activeSnoozes(snoozes, now).has(id)) return 3;
-      if (running.has(id)) return 2;
-      return 1;
+      if (isPinned(pinned, item.sessionId)) return 0;
+      return bandOf(item, { waiting, running }, activeSnoozes(snoozes, now));
     }
 
     /**
      * 文件夹（工作区）的顺序，和会话走同一条阶梯：
-     *   有置顶会话的 → 里面有没在跑的 → 里面只有在跑的 → 里面的会话全被雪藏 → 里面只有等待中的 → 空文件夹。
+     *   自己置顶的 → 有置顶会话的 → 里面有没在跑的 → 里面只有在跑的 → 雪藏的 → 里面只有等待中的 → 空文件夹。
      * 文件夹落在它里面最靠前的那一段；同一段里按「落在这一段里的会话中越久没动的」排（越久没动越靠上）。
+     * 文件夹自己雪藏的落在「雪藏」段，里面的会话也都算雪藏。「雪藏」段里的先后和别的段一样看越久没动，
+     * 不按解锁时间（会话才是先解锁的在前；文件夹这一层 1.3.0 起就是这么排的，没改）。
      * 空文件夹保持原来的相对顺序，沉在最后。
      * @param items       侧栏可见的会话
      * @param byWorkspace { 会话 id: 工作区 id }
      * @param order       文件夹原来的顺序（工作区 id，前 → 后）
+     * @param folders     state.folders：文件夹自己的那一层
      * @returns { order: 工作区 id 的新顺序（与 order 是同一组 id）, bands: { 工作区 id: 段号 } }
      */
-    function rankFolders({ items, byWorkspace, order = [], pinned = [], waiting = new Set(), snoozes = {}, running = new Set(), now = Date.now() }) {
-      const rule = { pinned, waiting, snoozes, running, now };
-      const slots = new Map(order.map((id, index) => [id, { id, index, band: 9, at: 0 }]));
+    function rankFolders({ items, byWorkspace, order = [], pinned = [], waiting = new Set(), snoozes = {}, running = new Set(), now = Date.now(), folders = {} }) {
+      const rule = { waiting, running };
+      const held = effectiveSnoozes(snoozes, folders, byWorkspace, now);
+      const slots = new Map(order.map((id, index) => [id, { id, index, band: 9, sub: 1, at: 0, locked: false }]));
+      for (const slot of slots.values()) {
+        // 自己置顶的排在所有带置顶会话的文件夹前面，彼此保持宿主给的顺序
+        if (folderState(folders, slot.id)?.pinned === true) { slot.band = 0; slot.sub = 0; continue; }
+        // 自己雪藏的落在「雪藏」段：里面的会话不再决定它在哪一段，只用来定这一段里的先后
+        if (folderHeldUntil(folders, slot.id, now)) { slot.band = 3; slot.at = Infinity; slot.locked = true; }
+      }
       for (const item of items) {
         const key = byWorkspace?.[item.sessionId];
         const slot = typeof key === 'string' ? slots.get(key) : undefined;
-        if (!slot) continue;
-        const band = sessionBand(item, rule);
-        if (band === undefined) continue;
+        // 自己置顶的文件夹不再看里面的会话
+        if (!slot || slot.sub === 0 || item.blank) continue;
         const at = Number(item.updatedAt) || 0;
+        if (slot.locked) { slot.at = Math.min(slot.at, at); continue; }
+        const band = isPinned(pinned, item.sessionId) ? 0 : bandOf(item, rule, held);
+        if (band === undefined) continue;
         if (band < slot.band || (band === slot.band && at < slot.at)) { slot.band = band; slot.at = at; }
       }
-      const ranked = [...slots.values()].sort((left, right) => left.band - right.band || (left.band === 9 ? 0 : left.at - right.at) || left.index - right.index);
+      // 自己雪藏、里面没有会话（或只有空白会话）的文件夹：排在「雪藏」段最前，彼此保持原顺序
+      for (const slot of slots.values()) if (slot.at === Infinity) slot.at = 0;
+      const ranked = [...slots.values()].sort((left, right) => left.band - right.band || left.sub - right.sub || (left.band === 9 ? 0 : left.at - right.at) || left.index - right.index);
       return { order: ranked.map(slot => slot.id), bands: Object.fromEntries(ranked.map(slot => [slot.id, slot.band])) };
     }
     /* RANK_MODULE_END */
@@ -273,9 +383,14 @@ window.__ModuleLoader__.load({
     /**
      * 文件夹行上的状态文字和配色（纯函数，便于测试）。
      * @param entry { total, running, waiting, held } 这个文件夹里可见会话的统计；没有会话时返回空文字
-     * @returns { text, state }，state 是 running / waiting / idle
+     * @param own   文件夹自己被雪藏时 { until }：写在最前面、带着解锁时间，在跑 / 等你的不再列
+     * @returns { text, state }，state 是 running / waiting / held / idle
      */
-    function folderSummary(entry) {
+    function folderSummary(entry, own) {
+      if (own?.until) {
+        const { day, time } = unlockParts(own.until);
+        return { text: '雪藏 · ' + day + time + (isForever(own.until) ? '' : ' 解锁'), state: 'held' };
+      }
       if (!entry || !entry.total) return { text: '', state: 'idle' };
       const parts = [];
       if (entry.waiting) parts.push('等你 ' + entry.waiting);
@@ -330,8 +445,8 @@ window.__ModuleLoader__.load({
         };
       }).sort((a, b) => Number(a.state !== 'active') - Number(b.state !== 'active') || b.updatedAt - a.updatedAt || a.title.localeCompare(b.title, 'zh'));
     }
-    function filterSearch(result, state, f) {
-      return !filterActive(f) ? result : { ...result, items: result.items.filter(item => matches(state, item.sessionId, f)) };
+    function filterSearch(result, state, f, workspaceOf) {
+      return !filterActive(f) ? result : { ...result, items: result.items.filter(item => matches(state, item.sessionId, f, workspaceOf?.[item.sessionId])) };
     }
     function TagIcon({ size = 16, color = 'currentColor', filled = false }) {
       return h('svg', { width: size, height: size, viewBox: '0 0 24 24', fill: filled ? color : 'none', stroke: color,
@@ -420,11 +535,18 @@ window.__ModuleLoader__.load({
 .yxsl-shell [data-row-key^="workspace:"][data-yxsl-fold]::after{content:attr(data-yxsl-fold);flex:none;padding-inline-start:6px;font-size:11px;line-height:16px;font-variant-numeric:tabular-nums;white-space:nowrap;color:var(--dsw-alias-label-tertiary,#888)}
 .yxsl-shell [data-row-key^="workspace:"][data-yxsl-foldstate="running"]::after,.yxsl-shell [data-row-key^="workspace:"][data-yxsl-foldstate="running"]>span:first-child{color:light-dark(#087C80,#54D8D1)}
 .yxsl-shell [data-row-key^="workspace:"][data-yxsl-foldstate="waiting"]::after{color:light-dark(#9A5B00,#FBBF56)}
+.yxsl-shell [data-row-key^="workspace:"][data-yxsl-foldstate="held"]::after{color:var(--dsw-alias-label-tertiary,#8e8e93)}
+.yxsl-shell [data-row-key^="workspace:"][data-yxsl-foldstate="held"]>span:first-child{opacity:.55}
+/* 文件夹自己置顶：状态文字前面一个图钉（没有状态文字时也显示）；有效标签：标题后面最多三个色点 */
+.yxsl-shell [data-row-key^="workspace:"][data-yxsl-foldpin]::after{content:'📌 ' attr(data-yxsl-fold);padding-inline-start:4px}
+.yxsl-foldtags{position:relative;padding-inline-end:calc(var(--yxsl-ntags,0)*9px + 2px)}
+.yxsl-foldtags::after{content:'';position:absolute;inset-inline-end:2px;top:50%;width:calc(var(--yxsl-ntags,0)*9px);height:6px;transform:translateY(-50%);pointer-events:none;background:radial-gradient(circle 3px at 3px 50%,var(--yxsl-t1,transparent) 98%,transparent),radial-gradient(circle 3px at 12px 50%,var(--yxsl-t2,transparent) 98%,transparent),radial-gradient(circle 3px at 21px 50%,var(--yxsl-t3,transparent) 98%,transparent);background-repeat:no-repeat}
 `;
     return {
       // Exposed pure helpers permit regression tests without a browser or private APIs.
       matches, filterSnapshot, protectOrder, filterSearch, sessionRows, followTarget, newSessions, autoTagPlan, DEFAULT_TAG, autoTags, rankSessions, rankPinned, runningIds, RUNNING_GRACE_MS, activeSnoozes, nextUnlock, unlockParts, unlockLabel, countable,
       sessionBand, rankFolders, folderSummary, folderHideRule, folderParents, hiddenFoldersOf,
+      folderState, folderHeldUntil, folderManualTags, withFolderSnoozes, effectiveSnoozes, folderTagIds, sessionTagIds, tagsOf, foldersSupported,
       inject: ['slots', 'contextMenus', 'uiWorkspace'],
       apply(ctx) {
         let alive = true, reading, requestSerial = 0, timer;
@@ -652,6 +774,20 @@ window.__ModuleLoader__.load({
           catch (error) { if (alive) { updateUI({ error: error.message }); ctx.contextMenus.notify(`会话标签：${error.message}`, false); } return false; }
           finally { if (alive) updateUI({ pending: false, loading: false }); }
         }
+        // mutate 在上一个请求没回来时直接丢弃。会话打标签那边靠本地叠加做到连点不丢；
+        // 文件夹的标签 / 置顶是「读现状 → 加减 → 整份写回」，叠加不了，改成排队逐个发。
+        let chain = Promise.resolve();
+        function queued(command) {
+          const run = chain.then(() => mutate(command));
+          chain = run.then(() => {}, () => {});
+          return run;
+        }
+        // 文件夹（工作区）当前的有效标签（手动设的，或里面会话标签的并集），按标签库的顺序。
+        function folderTagsNow(state, workspaceId) {
+          const mapping = sessions.getSnapshot().workspaceOf || {};
+          return state.tags.filter(tag => folderTagIds({ folders: state.folders, assignments: state.assignments, workspaceId,
+            sessionIds: Object.keys(mapping).filter(id => mapping[id] === workspaceId) }).includes(tag.id)).map(tag => tag.id);
+        }
         function openModal(modal) { ctx.contextMenus.close(); updateUI({ modal, error: '' }); }
         function closeModal() { if (!ui.getSnapshot().pending) updateUI({ modal: null }); }
         function Palette({ value, onChange }) {
@@ -659,7 +795,7 @@ window.__ModuleLoader__.load({
             h('button', { key: color, type: 'button', className: 'yxsl-swatch', style: { '--tag': color },
               title: COLOR_NAMES[index], 'aria-label': COLOR_NAMES[index], 'aria-pressed': value === color, onClick: () => onChange(color) })));
         }
-        function Editor({ tag, sessionId, onDone }) {
+        function Editor({ tag, sessionId, workspaceId, onDone }) {
           const [name, setName] = React.useState(tag?.name || '');
           const [color, setColor] = React.useState(tag?.color || COLORS[0]);
           const [sidebar, setSidebar] = React.useState(showInSidebar(tag));
@@ -669,8 +805,14 @@ window.__ModuleLoader__.load({
           const status = useSource(ui);
           return h('form', { className: 'yxsl-stack', onSubmit: async event => {
             event.preventDefault();
-            if (await mutate(tag ? { op: 'update', id: tag.id, name, color, ...display, expected: { name: tag.name, color: tag.color, ...displayOf(tag) } }
-              : { op: 'create', name, color, ...display, ...(sessionId ? { sessionId } : {}) })) onDone?.();
+            if (!(tag ? await mutate({ op: 'update', id: tag.id, name, color, ...display, expected: { name: tag.name, color: tag.color, ...displayOf(tag) } })
+              : await mutate({ op: 'create', name, color, ...display, ...(sessionId ? { sessionId } : {}) }))) return;
+            // 在文件夹上新建标签：建好顺手打在这个文件夹上（和会话上的「创建并打标」一样）
+            if (!tag && workspaceId !== undefined) {
+              const fresh = data.getSnapshot().tags.find(item => item.name.toLocaleLowerCase() === name.trim().toLocaleLowerCase());
+              if (fresh) await queued({ op: 'folderTags', workspaceId, tagIds: [...folderTagsNow(data.getSnapshot(), workspaceId), fresh.id] });
+            }
+            onDone?.();
           } }, h('label', { className: 'yxsl-stack', style: { gap: 6 } }, '标签名称',
             h('input', { className: 'yxsl-input', value: name, maxLength: 64, required: true, autoFocus: true, readOnly: isWaiting(tag),
               placeholder: '例如：论文、待整理、重要', onChange: event => setName(event.target.value) })),
@@ -683,7 +825,7 @@ window.__ModuleLoader__.load({
           status.error && h('p', { role: 'alert', className: 'yxsl-error' }, status.error),
           h('div', { className: 'yxsl-row', style: { justifyContent: 'flex-end' } },
             h('button', { type: 'button', className: 'yxsl-btn', disabled: status.pending, onClick: onDone }, '取消'),
-            h('button', { type: 'submit', className: 'yxsl-btn', disabled: status.pending || !name.trim() }, status.pending ? '保存中…' : sessionId && !tag ? '创建并打标' : '保存')));
+            h('button', { type: 'submit', className: 'yxsl-btn', disabled: status.pending || !name.trim() }, status.pending ? '保存中…' : (sessionId || workspaceId !== undefined) && !tag ? '创建并打标' : '保存')));
         }
         function FilterPanel() {
           const state = useSource(data), f = useSource(filter), status = useSource(ui);
@@ -748,7 +890,8 @@ window.__ModuleLoader__.load({
             h('div', { className: 'yxsl-field' },
               h('label', { className: 'yxsl-fieldhead' }, h('span', { className: 'yxsl-label' }, '文件夹优先'),
                 h('input', { type: 'checkbox', checked: folderOn, onChange: event => setFolder(event.target.checked) })),
-              h('p', { className: 'yxsl-muted' }, '侧栏按文件夹（工作区）分组时生效。文件夹行显示在跑、等你处理的数量；文件夹和会话走同一条排序阶梯（置顶 → 久没动的 → 在跑的 → 雪藏的 → 空的）；点标签页签时，没有命中会话的文件夹不显示；里面有会话在跑或等你处理的文件夹自动展开，停下来后收回去，你手动开合过的不动。')),
+              h('p', { className: 'yxsl-muted' }, '侧栏按文件夹（工作区）分组时生效。文件夹行显示在跑、等你处理的数量；文件夹和会话走同一条排序阶梯（自己置顶的 → 里面有置顶会话的 → 久没动的 → 在跑的 → 雪藏的 → 空的）；点标签页签时，没有命中会话的文件夹不显示；里面有会话在跑或等你处理的文件夹自动展开，停下来后收回去，你手动开合过的不动。'),
+              h('p', { className: 'yxsl-muted' }, '文件夹也有自己的标签：默认是里面会话标签的并集（自动汇总），右键文件夹 → 标签改过之后以手动为准，里面的会话都算带上；右键文件夹 → 置顶，排在最前面。')),
             h('div', { className: 'yxsl-field' },
               h('div', { className: 'yxsl-fieldhead' }, h('span', { className: 'yxsl-label' }, '新会话默认标签')),
               h('p', { className: 'yxsl-muted' }, '新会话只自动打「' + DEFAULT_TAG + '」，不再跟随当前筛选追加别的标签。不用了在会话上右键取消。')),
@@ -787,13 +930,14 @@ window.__ModuleLoader__.load({
          * 雪藏的标志 + 原因：行上的小胶囊和悬浮卡片共用这一份，
          * 所以「行上能看到什么」和「鼠标悬停看到什么」永远一致。
          */
-        function SnoozePill({ sessionId, until, note, compact = true }) {
+        function SnoozePill({ sessionId, until, note, compact = true, folder = false }) {
           const label = isForever(until) ? '永久雪藏' : unlockLabel(until);
           const { day, time } = unlockParts(until);
           return h('span', {
             className: 'yxsl-snooze' + (compact ? '' : ' yxsl-snooze-wide'),
             'data-yxsl-snooze': sessionId,
-            title: (isForever(until) ? '永久雪藏' : '已雪藏') + unlockLabel(until) + (note ? '：' + note : '') + '；在这个会话里说话也会立刻解除',
+            // folder：是所在文件夹被雪藏、摊到这个会话上的（会话自己没有雪藏）
+            title: (isForever(until) ? '永久雪藏' : '已雪藏') + unlockLabel(until) + (folder ? '（所在文件夹被雪藏）' : '') + (note ? '：' + note : '') + '；在这个会话里说话也会立刻解除',
             'aria-label': label + (note ? '：' + note : ''),
           },
           h('svg', { width: 11, height: 11, viewBox: '0 0 16 16', 'aria-hidden': 'true', style: { display: 'block', flex: 'none' } },
@@ -804,9 +948,19 @@ window.__ModuleLoader__.load({
           h('span', { className: 'yxsl-snooze-word' }, isForever(until) ? '雪藏' : '解锁'),
           note && !compact && h('span', { className: 'yxsl-snooze-note' }, note));
         }
+        // 会话的有效雪藏：自己的，和所在文件夹雪藏摊下来的，取晚的那个。返回 { until, folder, note }，没雪藏时 until 为 0。
+        function snoozeOf(state, sessionId, workspaceId) {
+          const mine = Number(state.snoozes?.[sessionId]) || 0, folders = folderHeldUntil(state.folders, workspaceId);
+          // 原因：AI 写的一句话，只在悬浮时显示，不占行宽。文件夹雪藏的原因给里面每个会话用。
+          return folders > mine
+            ? { until: folders, folder: true, note: String(state.folders?.[workspaceId]?.note || '') }
+            : { until: mine, folder: false, note: String(state.notes?.[sessionId] || '') };
+        }
         function Marks({ sessionId }) {
           const state = useSource(data), catalog = useSource(sessions);
-          const ids = new Set(idsFor(state, sessionId));
+          // 有效标签：自己的，加上所在文件夹手动打的（整个文件夹的标签）
+          const workspaceId = catalog.workspaceOf?.[sessionId];
+          const ids = new Set(tagsOf(state, sessionId, workspaceId));
           const tags = state.tags.filter(tag => ids.has(tag.id));
           const preview = useSource(hover), chosen = useSource(filter);
           const current = followTarget(preview || chosen);
@@ -814,10 +968,9 @@ window.__ModuleLoader__.load({
           // 行上只显示颜色标签；分组留在左侧栏，不在这里重复显示（用户 2026-12-09：「不要显示多余标签」）。
           const shown = tags.filter(tag => tag !== primary && tagKind(tag) === 'color');
           // 被雪藏（snooze）的会话：行上的相对时间换成括号里的解锁时间（官方的时间元素由样式藏起来），到点自动恢复。
-          const until = Number(state.snoozes?.[sessionId]);
+          const { until, folder: fromFolder, note: reason } = snoozeOf(state, sessionId, workspaceId);
           const held = until > Date.now();
-          // 雪藏原因：AI 写的一句话，只在悬浮时显示，不占行宽。
-          const note = held ? String(state.notes?.[sessionId] || '') : '';
+          const note = held ? reason : '';
           // 刚解除雪藏、用户还没回话：时间后面挂一个小图标；上次发言时间晚于解除时刻就消失。
           const since = Number(state.released?.[sessionId]);
           const updatedAt = Number(catalog.items?.find(item => item.sessionId === sessionId)?.updatedAt || 0);
@@ -828,7 +981,7 @@ window.__ModuleLoader__.load({
             shown.length > 0 && h('span', { className: 'yxsl-marks', title: label, 'aria-label': `标签：${label}` },
               ...shown.map(tag => h(TagIcon, { key: tag.id, size: 12, color: tagTone(tag), filled: true }))),
             // 雪藏中：小胶囊 = 小锁 + 时间（加粗等宽）+「解锁」；跨天时前面带日期。
-            held && h(SnoozePill, { sessionId, until, note }),
+            held && h(SnoozePill, { sessionId, until, note, folder: fromFolder }),
             justReleased && h('span', { className: 'yxsl-released', 'data-yxsl-released': sessionId, title: '刚解除雪藏，还没有你的反馈', 'aria-label': '刚解除雪藏，还没有你的反馈' },
               // 实心的对话气泡（「该你回话了」）：12px 下比细线条的箭头清楚。
               h('svg', { width: 12, height: 12, viewBox: '0 0 16 16', fill: 'currentColor', 'aria-hidden': 'true', style: { display: 'block' } },
@@ -848,8 +1001,12 @@ window.__ModuleLoader__.load({
             } }, h(TagIcon, { size: 14 }));
         }
         function TagPicker({ target }) {
-          const { sessionId } = target.value;
-          const state = useSource(data), status = useSource(ui), tags = idsFor(state, sessionId);
+          const { sessionId, workspaceId } = target.value;
+          // 文件夹（工作区）也用这个选择器：有效标签 = 手动设的，或里面会话标签的并集
+          const isFolder = workspaceId !== undefined;
+          const state = useSource(data), status = useSource(ui);
+          const tags = isFolder ? folderTagsNow(state, workspaceId) : idsFor(state, sessionId);
+          const manual = isFolder && folderManual(state, workspaceId) !== null;
           // 光标移出弹层就收起（用户 2026-12-09：「光标移开标签框就可以收起标签选择框了」）。
           // 弹层是 portal 到宿主的菜单里的，mouseleave 不一定触发，所以直接看指针落点：
           // 出框超过 24px（防止贴边抖动）就收，留 200ms 宽限。
@@ -874,6 +1031,12 @@ window.__ModuleLoader__.load({
               className: 'yxsl-filteritem', 'aria-checked': checked, 'aria-disabled': status.pending,
               onClick: event => {
                 event.stopPropagation();
+                if (isFolder) {
+                  // 在当前有效标签的基础上加 / 减，结果作为手动列表写回；之后不再跟着里面的会话变
+                  const current = folderTagsNow(data.getSnapshot(), workspaceId);
+                  void queued({ op: 'folderTags', workspaceId, tagIds: checked ? current.filter(id => id !== tag.id) : [...current, tag.id] });
+                  return;
+                }
                 const current = idsFor(data.getSnapshot(), sessionId);
                 void assign(sessionId, tag.id, !current.includes(tag.id));
               } },
@@ -887,24 +1050,27 @@ window.__ModuleLoader__.load({
             h('div', { className: 'yxsl-filterlist' }, ...list.map(row)));
           const groups = state.tags.filter(tag => tagKind(tag) === 'group');
           const colors = state.tags.filter(tag => tagKind(tag) === 'color');
-          return h('div', { ref: boxRef, className: 'yxsl yxsl-filter yxsl-tagpicker', 'aria-label': '修改会话标签' },
-            h('div', { className: 'yxsl-filterlabel' }, '两栏都能多选 · 每次修改立即保存'),
+          return h('div', { ref: boxRef, className: 'yxsl yxsl-filter yxsl-tagpicker', 'aria-label': isFolder ? '修改文件夹标签' : '修改会话标签' },
+            h('div', { className: 'yxsl-filterlabel' }, isFolder
+              ? (manual ? '手动维护的标签 · 每次修改立即保存' : '自动汇总自文件夹里的会话 · 改一下就改成手动，之后不再跟着会话变')
+              : '两栏都能多选 · 每次修改立即保存'),
             h('div', { className: 'yxsl-pickercols' },
               column('分组', '进左侧栏，用来过滤', groups),
               column('颜色标签', '只上色，不进左侧栏', colors)));
         }
         function Hover({ sessionId }) {
-          const state = useSource(data);
-          const until = Number(state.snoozes?.[sessionId]);
+          const state = useSource(data), catalog = useSource(sessions);
+          const workspaceId = catalog.workspaceOf?.[sessionId];
+          const { until, folder: fromFolder, note: reason } = snoozeOf(state, sessionId, workspaceId);
           const held = until > Date.now();
-          const note = held ? String(state.notes?.[sessionId] || '') : '';
+          const note = held ? reason : '';
           return h('div', { className: 'yxsl yxsl-hover' },
-            ...idsFor(state, sessionId).map(id => {
+            ...tagsOf(state, sessionId, workspaceId).map(id => {
               const tag = state.tags.find(tag => tag.id === id);
               return tag && h('span', { key: id, className: 'yxsl-chip', style: { '--tag': tagTone(tag) } }, h(TagIcon, { size: 12, color: tagTone(tag) }), tag.name);
             }),
             // 雪藏的标志和原因也渲染在这里：鼠标停上去就能看到当初为什么压下去。
-            held && h(SnoozePill, { sessionId, until, note, compact: false }));
+            held && h(SnoozePill, { sessionId, until, note, compact: false, folder: fromFolder }));
         }
         function Modal({ modal }) {
           const ref = React.useRef(null), status = useSource(ui);
@@ -928,7 +1094,7 @@ window.__ModuleLoader__.load({
             h('div', { ref, role: 'dialog', 'aria-modal': true, 'aria-label': title, className: 'yxsl-dialog yxsl-stack' },
               h('div', { className: 'yxsl-row' }, h(TagIcon, { size: 20 }), h('h2', { className: 'yxsl-grow' }, title),
                 h('button', { className: 'yxsl-btn', 'aria-label': '关闭标签对话框', onClick: closeModal, disabled: status.pending }, '×')),
-              ['create', 'edit'].includes(modal.kind) && h(Editor, { tag: modal.tag, sessionId: modal.sessionId, onDone: closeModal }),
+              ['create', 'edit'].includes(modal.kind) && h(Editor, { tag: modal.tag, sessionId: modal.sessionId, workspaceId: modal.workspaceId, onDone: closeModal }),
               modal.kind === 'remove' && h(React.Fragment, {}, h('p', {}, `删除「${modal.tag.name}」及其所有会话关联？会话本身不会删除。`),
                 status.error && h('p', { role: 'alert', className: 'yxsl-error' }, status.error),
                 h('button', { className: 'yxsl-btn yxsl-danger', disabled: status.pending, onClick: async () => {
@@ -965,14 +1131,47 @@ window.__ModuleLoader__.load({
         put('contextMenu.content', TagPicker, { key: NS });
         ctx.effect(() => ctx.contextMenus.register({
           id: NS, target: NS, order: 10000, observe: () => [data, ui],
-          resolve: ({ sessionId }) => {
+          resolve: ({ sessionId, workspaceId }) => {
             const status = ui.getSnapshot();
+            // 文件夹的标签选择器下面：新建（建好就打在这个文件夹上）、改回自动汇总、完成
+            if (workspaceId !== undefined) {
+              return [
+                { id: 'create', label: '＋ 新建标签…', afterContent: true, separatorBefore: true, disabled: status.loading || status.pending,
+                  run: () => openModal({ kind: 'create', workspaceId }) },
+                ...(folderManual(data.getSnapshot(), workspaceId) ? [{ id: 'auto', label: '改回自动汇总', afterContent: true, disabled: status.pending,
+                  run: () => { void mutate({ op: 'folderAuto', workspaceId }); } }] : []),
+                { id: 'done', label: '完成', afterContent: true, run: () => {} },
+              ];
+            }
             return [
               { id: 'create', label: '＋ 新建标签…', afterContent: true, separatorBefore: true, disabled: status.loading || status.pending,
                 run: () => openModal({ kind: 'create', sessionId }) },
               ...(idsFor(data.getSnapshot(), sessionId).length ? [{ id: 'clear', label: '清除此会话标签', afterContent: true, disabled: status.pending,
                 run: async () => { await mutate({ op: 'clear', sessionId }); } }] : []),
               { id: 'done', label: '完成', afterContent: true, run: () => {} },
+            ];
+          }
+        }));
+        // 文件夹（工作区）行的右键菜单：标签、置顶、解除雪藏。挂法和官方自带的「在文件管理器中定位」一样（target: 'workspace'）。
+        // 雪藏本身不加入口（用户 2026-11-27：雪藏只给 AI 用），这里只提供解除。宿主半边还是旧版（快照里没有 folders）时三项都不出现。
+        ctx.effect(() => ctx.contextMenus.register({
+          id: NS + ':workspace', target: 'workspace', order: 10000, observe: () => [data, ui],
+          resolve: ({ workspaceId, displayTitle }) => {
+            const state = data.getSnapshot(), status = ui.getSnapshot();
+            if (!foldersSupported(state)) return [];
+            const pinned = folderState(state.folders, workspaceId)?.pinned === true;
+            const held = folderHeldUntil(state.folders, workspaceId) > 0;
+            return [
+              { id: 'tags', label: '标签', icon: { key: NS }, separatorBefore: true, afterContent: true, disabled: status.pending, run: () => {
+                const row = document.querySelector('[data-row-key="workspace:' + CSS.escape(workspaceId) + '"]');
+                const rect = row?.getBoundingClientRect();
+                ctx.contextMenus.open({ kind: NS, value: { workspaceId, displayTitle } }, { x: rect?.right ?? 12, y: rect?.top ?? 12 });
+              } },
+              { id: 'pin', label: pinned ? '取消置顶' : '置顶', afterContent: true, disabled: status.pending,
+                run: () => { void queued({ op: 'folderPin', workspaceId, pinned: !pinned }); } },
+              ...(held ? [{ id: 'unsnooze', label: '解除雪藏', afterContent: true, disabled: status.pending, run: async () => {
+                if (await queued({ op: 'folderUnsnooze', workspaceId })) ctx.contextMenus.notify('已解除「' + displayTitle + '」的雪藏', true);
+              } }] : []),
             ];
           }
         }));
@@ -1013,6 +1212,9 @@ window.__ModuleLoader__.load({
                 // 鼠标划到哪个名字，会话列表就临时切到那个标签；点一下才定下来。
                 function TagRail({ live, useSessionStatus }) {
                   const state = useSource(data), f = useSource(filter), catalog = useSource(sessions);
+                  const workspaceOf = catalog.workspaceOf || {};
+                  // 统计用有效的那一份：文件夹雪藏 = 里面的会话都雪藏，文件夹手动打的标签 = 里面的会话都带上
+                  const snoozes = withFolderSnoozes(state.snoozes, state.folders, workspaceOf);
                   const statuses = typeof useSessionStatus === 'function' ? useSessionStatus(value => value) : null;
                   const allOn = !f.untagged && f.ids.length === 0;
                   const oneOn = id => !f.untagged && f.ids.length === 1 && f.ids[0] === id;
@@ -1034,21 +1236,21 @@ window.__ModuleLoader__.load({
                       if (running) count.running++;
                       if (waiting) count.waiting++;
                     };
-                    for (const id of countable(visible, state.snoozes)) {
+                    for (const id of countable(visible, snoozes)) {
                       const status = statuses?.get(id);
                       const running = (status?.running ?? live?.[id]?.running) === true;
                       const waiting = !!status?.pendingInteraction;
                       add('__all', running, waiting);
-                      const tags = idsFor(state, id);
+                      const tags = tagsOf(state, id, workspaceOf[id]);
                       if (!tags.length) add('__untagged', running, waiting);
                       else for (const tag of new Set(tags)) add(tag, running, waiting);
                     }
                     return map;
-                  }, [state.assignments, state.snoozes, visible, live, statuses]);
+                  }, [state.assignments, state.snoozes, state.folders, catalog.workspaceOf, visible, live, statuses]);
                   const activityFor = key => {
                     const { total = 0, running = 0 } = counts.get(key) || {};
                     const percent = total ? 100 * running / total : 0;
-                    const muted = activeSnoozes(state.snoozes).size;
+                    const muted = activeSnoozes(snoozes).size;
                     const summary = (total ? '正在运行 ' + running + '/' + total + '（' + Math.round(percent) + '%）' : '暂无会话')
                       + (muted ? '，已雪藏 ' + muted + ' 条不计入' : '');
                     return { percent, summary };
@@ -1203,17 +1405,19 @@ window.__ModuleLoader__.load({
                   }, [rawSnapshot, runningKey]);
                   // 置顶块也按同一套规则排（rankPinned）。不请宿主重新置顶——那样每排一次要来回置顶好几趟，置顶块会闪，
                   // 还会改写置顶记录。做法是把传给官方组件的 workspaces 快照换一份，只动 pinnedSessionIds 的顺序。
-                  const desiredPins = rankPinned({ items: catalog.items, pinned: rawWorkspaces?.pinnedSessionIds || catalog.pinned || [], waiting, snoozes: state.snoozes, running, now: ran });
+                  // 有效雪藏：会话自己的，加上所在文件夹雪藏摊下来的（取晚的那个）。文件夹自己雪藏时里面的会话都算雪藏。
+                  const snoozes = withFolderSnoozes(state.snoozes, state.folders, workspaceOf);
+                  const desiredPins = rankPinned({ items: catalog.items, pinned: rawWorkspaces?.pinnedSessionIds || catalog.pinned || [], waiting, snoozes, running, now: ran });
                   const pinsKey = JSON.stringify(desiredPins);
                   // ── 文件夹优先 ──────────────────────────────────────────────────────────
                   // 文件夹（工作区）行和会话行走同一套逻辑。官方「分组方式」是单列表时没有文件夹行，整套逻辑不生效。
                   const folderOn = useSource(folder);
                   const curView = view ? (() => { try { return view.getSnapshot(); } catch { return null; } })() : null;
                   const grouped = !!curView && typeof curView.groupBy === 'string' && curView.groupBy !== 'flat';
-                  // 文件夹的顺序：和会话同一条阶梯（rankFolders）。每次现算，只有顺序真变了才换传给官方组件的那份快照——
+                  // 文件夹的顺序：和会话同一条阶梯（rankFolders），加上文件夹自己的置顶和雪藏。每次现算，只有顺序真变了才换传给官方组件的那份快照——
                   // 官方按 items 的顺序画分组，这里只换数组顺序，不请宿主改工作区顺序。
                   const folderRank = folderOn && grouped && Array.isArray(rawWorkspaces?.items) && rawWorkspaces.items.length > 1
-                    ? rankFolders({ items: catalog.items, byWorkspace: workspaceOf, order: rawWorkspaces.items.map(item => item.workspaceId), pinned, waiting, snoozes: state.snoozes, running, now: ran })
+                    ? rankFolders({ items: catalog.items, byWorkspace: workspaceOf, order: rawWorkspaces.items.map(item => item.workspaceId), pinned, waiting, snoozes, running, now: ran, folders: state.folders })
                     : null;
                   const folderKey = folderRank ? JSON.stringify(folderRank.order) : '';
                   const rankedWorkspaces = React.useMemo(() => {
@@ -1254,7 +1458,7 @@ window.__ModuleLoader__.load({
                     }
                     // 规则在 lib/rank.js（内联在文件顶部），每次用当前时间现算。
                     // 单一列表（flat）用专用键写一条总顺序；按工作区分组时每工作区各写一条。
-                    const ranked = rankSessions({ items: catalog.items, pinned, waiting, snoozes: state.snoozes, running, now: ran, byWorkspace: cur.groupBy === 'flat' ? undefined : workspaceOf });
+                    const ranked = rankSessions({ items: catalog.items, pinned, waiting, snoozes, running, now: ran, byWorkspace: cur.groupBy === 'flat' ? undefined : workspaceOf });
                     const patch = cur.groupBy === 'flat' ? { [FLAT_ORDER_KEY]: ranked } : ranked;
                     const keys = Object.keys(patch);
                     if (!keys.length || keys.every(key => !(patch[key] ?? []).length)) return;
@@ -1263,10 +1467,10 @@ window.__ModuleLoader__.load({
                     const same = cur.orderBy === TIDY_ORDER && keys.every(key => JSON.stringify(cur.sessionOrderByAccount[key] ?? []) === JSON.stringify(account[key]));
                     if (same) return;
                     view.store.set({ ...cur, orderBy: TIDY_ORDER, sessionOrderByAccount: account });
-                  }, [view, tidyOn, catalog.items, catalog.pinned, catalog.workspaceOf, state.tags, state.assignments, state.snoozes, runningKey, rawSnapshot]);
+                  }, [view, tidyOn, catalog.items, catalog.pinned, catalog.workspaceOf, state.tags, state.assignments, state.snoozes, state.folders, runningKey, rawSnapshot]);
                   // 适时演算：最近一个解锁时刻一到就立刻重拉快照重排，不等下一轮 5 秒轮询。
                   React.useEffect(() => {
-                    const at = nextUnlock(state.snoozes);
+                    const at = nextUnlock(withFolderSnoozes(state.snoozes, state.folders, workspaceOf));
                     if (!at) return;
                     const timer = setTimeout(() => {
                       // 到点那一刻如果正好有一个请求在飞（5 秒轮询发的），它带回的还是到期前的快照，
@@ -1274,18 +1478,19 @@ window.__ModuleLoader__.load({
                       (reading ?? Promise.resolve()).then(() => { void refresh(); });
                     }, Math.max(0, at - Date.now() + 50));
                     return () => clearTimeout(timer);
-                  }, [state.snoozes]);
+                  }, [state.snoozes, state.folders, catalog.workspaceOf]);
                   // HOTFIX 2026-11-25: 旧实现把 useSessions + useMemo 塞进 useCallback，
                   // 宿主调用时等于 Hook 套 Hook；dsh 0.2.2-rc.5 上会拿到空快照，把原生列表清空。
                   // 现在改为：顶层只取一次原始快照（rawSnapshot），过滤结果用 useMemo 算好，
                   // 传下去的 useSessions 只是读这份结果的纯函数，内部不再调用任何 Hook。
                   const filteredSnapshot = React.useMemo(() => {
                     if (!rawSnapshot) return null;
-                    const base = filterSnapshot(rawSnapshot, state, active);
+                    // 会话自己带这个标签、或所在文件夹手动带这个标签（整个文件夹的标签）的才留下
+                    const base = filterSnapshot(rawSnapshot, state, active, workspaceOf);
                     if (archived.size === 0 || (!active.untagged && active.ids.length === 0)) return base;
                     const ids = base.ids.filter(id => !archived.has(id));
                     return ids.length === base.ids.length ? base : { ...base, ids };
-                  }, [rawSnapshot, state, active, archived]);
+                  }, [rawSnapshot, state, active, archived, catalog.workspaceOf]);
                   const useFilteredSessions = React.useCallback((selector = value => value) =>
                     selector(filteredSnapshot || rawSnapshot), [filteredSnapshot, rawSnapshot]);
                   // 同样是个纯函数：官方组件按选择器从换好的快照里取值。
@@ -1299,26 +1504,42 @@ window.__ModuleLoader__.load({
                   const activeKey = JSON.stringify(active);
                   const folderStats = React.useMemo(() => {
                     if (!folderOn || !grouped) return {};
-                    const held = activeSnoozes(state.snoozes), stats = {};
+                    const held = activeSnoozes(snoozes), stats = {}, members = {};
                     for (const item of catalog.items) {
                       const key = workspaceOf[item.sessionId];
                       if (typeof key !== 'string' || key === '') continue;
-                      const entry = stats[key] || (stats[key] = { total: 0, running: 0, waiting: 0, held: 0, shown: 0, attention: false });
+                      const entry = stats[key] || (stats[key] = { total: 0, running: 0, waiting: 0, held: 0, shown: 0, hit: false, attention: false, until: 0, pinned: false, manual: false, tags: [] });
+                      (members[key] || (members[key] = [])).push(item.sessionId);
                       entry.total++;
                       if (running.has(item.sessionId)) entry.running++;
                       if (pending.has(item.sessionId)) entry.waiting++;
                       if (held.has(item.sessionId)) entry.held++;
-                      if (matches(state, item.sessionId, active)) entry.shown++;
+                      if (matches(state, item.sessionId, active, key)) entry.shown++;
                     }
-                    for (const entry of Object.values(stats)) entry.attention = entry.running > 0 || entry.waiting > 0;
+                    // 没有可见会话的文件夹平时不统计；自己带状态（置顶、雪藏、手动标签）时要有一行，行上才画得出来
+                    const blank = () => ({ total: 0, running: 0, waiting: 0, held: 0, shown: 0, hit: false, attention: false, until: 0, pinned: false, manual: false, tags: [] });
+                    for (const item of rawWorkspaces?.items || []) if (!stats[item.workspaceId] && folderState(state.folders, item.workspaceId)) stats[item.workspaceId] = blank();
+                    for (const [key, entry] of Object.entries(stats)) {
+                      // 文件夹自己那一层：雪藏、置顶、标签（手动设的，或里面会话标签的并集）
+                      entry.until = folderHeldUntil(state.folders, key, ran);
+                      entry.pinned = folderState(state.folders, key)?.pinned === true;
+                      entry.manual = folderManualTags(state.folders, key) !== null;
+                      const ids = folderTagIds({ folders: state.folders, assignments: state.assignments, workspaceId: key, sessionIds: members[key] });
+                      entry.tags = state.tags.filter(tag => ids.includes(tag.id)).map(tag => tag.id);
+                      // 筛选对文件夹本身也生效：文件夹的有效标签命中了，整个文件夹留下（里面的会话按各自的有效标签筛）
+                      entry.hit = active.untagged ? !ids.length : !active.ids.length || (active.mode === 'all' ? active.ids.every(id => ids.includes(id)) : active.ids.some(id => ids.includes(id)));
+                      // 雪藏的文件夹不需要注意：不自动展开
+                      entry.attention = !entry.until && (entry.running > 0 || entry.waiting > 0);
+                    }
                     return stats;
-                  }, [folderOn, grouped, catalog.items, workspaceOf, runningKey, pendingKey, activeKey, state.tags, state.assignments, state.snoozes]);
+                  }, [folderOn, grouped, catalog.items, workspaceOf, runningKey, pendingKey, activeKey, state.tags, state.assignments, state.snoozes, state.folders, rawWorkspaces]);
                   React.useEffect(() => { folders.set(folderStats); }, [folderStats]);
                   // 点了标签页签（或悬停预览）时，自己和后代里都没有命中会话的文件夹不显示。
+                  // 文件夹自己的有效标签命中了筛选（hit）也算留下：它的会话按各自的有效标签筛（手动打在文件夹上的，里面的会话都算带上）。
                   const hiddenKey = React.useMemo(() => {
                     if (!folderOn || !grouped || !filterActive(active) || !Array.isArray(rawWorkspaces?.items)) return '';
                     const ids = rawWorkspaces.items.map(item => item.workspaceId);
-                    const shown = new Set(ids.filter(id => folderStats[id]?.shown));
+                    const shown = new Set(ids.filter(id => folderStats[id]?.shown > 0 || folderStats[id]?.hit));
                     // 当前打开的那个空白「新会话」所在的文件夹照常显示：官方筛选时只保留它这一条空白会话，别的空白会话本来就不画，
                     // 所以不能拿「筛选后名单里所有空白会话」当理由（30 多个工作区各躺着一个老空白会话，那样等于一个都藏不掉；2026-12-17 端到端抓到）。
                     const current = Object.values(rawSnapshot?.byId || {}).find(row => (row.retainedBy?.mainView ?? 0) > 0)?.id;
@@ -1361,7 +1582,7 @@ window.__ModuleLoader__.load({
                     return { ...base, insertWorkspaceBefore: async () => { ctx.contextMenus.notify('文件夹按状态自动排序（设置 → 会话标签 → 文件夹优先）；要手动拖动，先把它关掉', false); } };
                   }, [props.actions, active, folderOn, grouped]);
                   const searchSessions = React.useCallback(async (...args) =>
-                    filterSearch(await props.searchSessions(...args), state, active), [props.searchSessions, state, active]);
+                    filterSearch(await props.searchSessions(...args), state, active, catalog.workspaceOf), [props.searchSessions, state, active, catalog.workspaceOf]);
                   React.useEffect(() => { updateUI({ adapter: typeof props.useSessions === 'function' }); }, [props.useSessions]);
                   const tree = h(Original, { ...props, actions, searchSessions,
                     ...(typeof props.useSessions === 'function' ? { useSessions: useFilteredSessions } : {}),
@@ -1398,13 +1619,23 @@ window.__ModuleLoader__.load({
             title.classList.remove('yxsl-title-color', 'yxsl-title-variant');
             for (const key of ['--yxsl-color', '--yxsl-hue', '--yxsl-chroma']) title.style.removeProperty(key);
           };
+          // 改过标签色点的文件夹标题：文件夹行 → 标题元素。卸载 / 关掉文件夹优先时逐个还原。
+          const folderTouched = new Map();
+          const clearFolderTitle = title => {
+            title.classList.remove('yxsl-foldtags', 'yxsl-title-color');
+            for (const key of ['--yxsl-ntags', '--yxsl-t1', '--yxsl-t2', '--yxsl-t3', '--yxsl-color']) title.style.removeProperty(key);
+          };
+          // 文件夹行里的标题元素（官方 Rows.tsx：span.slot.folder、span.slot.chevron、span.projectText > span.title、span.rowActions）。
+          // 先按类名找（CSS Module 的类名里带 title），找不到再按位置。
+          const folderTitle = row => row.querySelector(':scope > span > span[class*="title"]') || row.querySelector(':scope > span:nth-of-type(3) > span');
           function scan() {
             queued = false;
             if (!alive) return;
-            const state = data.getSnapshot();
+            const state = data.getSnapshot(), workspaceOf = sessions.getSnapshot().workspaceOf || {};
             const selectedTagId = followTarget(hover.getSnapshot() || filter.getSnapshot());
             for (const row of document.querySelectorAll('[data-row-key^="session:"]')) {
-              const id = row.getAttribute('data-row-key').slice(8), ids = new Set(idsFor(state, id));
+              // 标题着色看有效标签：自己的，加上所在文件夹手动打的
+              const id = row.getAttribute('data-row-key').slice(8), ids = new Set(tagsOf(state, id, workspaceOf[id]));
               const selected = selectedTagId && ids.has(selectedTagId) && state.tags.find(tag => tag.id === selectedTagId && showColor(tag));
               const tag = titleTag(state.tags.filter(tag => ids.has(tag.id)), selectedTagId);
               const title = row.querySelector(':scope > span:nth-of-type(2)');
@@ -1430,11 +1661,29 @@ window.__ModuleLoader__.load({
             // 文件夹行上的状态（官方没有给文件夹行的插槽，只能像标题着色一样扫 DOM 写属性，样式在 css 里）。
             const folderOn = folder.getSnapshot(), folderStats = folders.getSnapshot();
             for (const row of document.querySelectorAll('[data-row-key^="workspace:"]')) {
-              const summary = folderSummary(folderOn ? folderStats[row.getAttribute('data-row-key').slice(10)] : null);
-              if (!summary.text) { row.removeAttribute('data-yxsl-fold'); row.removeAttribute('data-yxsl-foldstate'); continue; }
-              if (row.getAttribute('data-yxsl-fold') !== summary.text) row.setAttribute('data-yxsl-fold', summary.text);
-              if (row.getAttribute('data-yxsl-foldstate') !== summary.state) row.setAttribute('data-yxsl-foldstate', summary.state);
+              const entry = folderOn ? folderStats[row.getAttribute('data-row-key').slice(10)] : null;
+              const summary = folderSummary(entry, entry?.until ? { until: entry.until } : null);
+              // 状态文字（在跑 / 等你 / 全部雪藏 / 雪藏到几点）、状态配色、置顶图钉：值变了才写，免得每轮扫描都动属性
+              for (const [name, value] of [['data-yxsl-fold', summary.text], ['data-yxsl-foldstate', summary.text ? summary.state : ''], ['data-yxsl-foldpin', entry?.pinned ? '1' : '']]) {
+                if (!value) { if (row.getAttribute(name) !== null) row.removeAttribute(name); }
+                else if (row.getAttribute(name) !== value) row.setAttribute(name, value);
+              }
+              // 标签：标题按主标签着色（和会话标题同一个做法），后面画色点。名字不写在行上（用户 2026-12-09：「不要显示多余标签」），右键 → 标签里看。
+              const title = entry?.tags.length ? folderTitle(row) : null;
+              const previous = folderTouched.get(row);
+              if (previous && previous !== title) { clearFolderTitle(previous); folderTouched.delete(row); }
+              if (!title) continue;
+              const tags = state.tags.filter(tag => entry.tags.includes(tag.id));
+              const primary = state.appearance === 'marks' ? null : titleTag(tags, selectedTagId);
+              const shown = tags.filter(showColor).slice(0, 3);
+              title.classList.add('yxsl-foldtags');
+              title.style.setProperty('--yxsl-ntags', String(shown.length));
+              for (let index = 0; index < 3; index++) title.style.setProperty('--yxsl-t' + (index + 1), shown[index] ? tone(shown[index].color) : 'transparent');
+              title.classList.toggle('yxsl-title-color', !!primary);
+              if (primary) title.style.setProperty('--yxsl-color', tone(primary.color)); else title.style.removeProperty('--yxsl-color');
+              folderTouched.set(row, title);
             }
+            for (const row of folderTouched.keys()) if (!row.isConnected) folderTouched.delete(row);
             // No public view-options slot in 0.2.2-rc.1. Identify only the native
             // archived-filter menu by its complete three-option semantic signature.
             // No CSS hashes, translated heading guesses, or React fiber traversal.
@@ -1484,6 +1733,7 @@ window.__ModuleLoader__.load({
             window.removeEventListener('focus', onFocus); document.removeEventListener('visibilitychange', onShow);
             style.remove();
             for (const title of touched.values()) clearColor(title);
+            for (const title of folderTouched.values()) clearFolderTitle(title);
           };
         });
       }

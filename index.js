@@ -4,6 +4,7 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { mkdirSync, readFileSync, rmSync, writeFileSync, watchFile, unwatchFile } from 'node:fs';
 import { openStore, invalid, isUserPrompt } from './lib/store.js';
 import { cachedCatalog } from './lib/sessions.js';
+import { folderHeldUntil } from './lib/rank.js';
 
 export const name = 'session-labels';
 export const ROUTE = '/youxia-session-labels/api';
@@ -143,7 +144,12 @@ export function handler(ctx, store, hostAuthenticates = false) {
       else if (req.method === 'POST') payload = store.mutate(command);
       else throw invalid('不支持此请求方法', 405);
       if (extra) payload = { ...store.sweep(), ...extra };
-      if (payload && !payload.error) payload.sessions = cachedCatalog(process.env.DSH_HOME || join(homedir(), '.dsh'));
+      if (payload && !payload.error) {
+        // 老库没有 folders 这一块。这里总是带上（没有就补一个空对象）：
+        // 客户端靠「快照里有没有这个键」判断宿主半边是不是支持文件夹标签 / 雪藏 / 置顶的新版。
+        if (!payload.folders || typeof payload.folders !== 'object') payload = { ...payload, folders: {} };
+        payload.sessions = cachedCatalog(process.env.DSH_HOME || join(homedir(), '.dsh'));
+      }
     } catch (error) {
       status = error.status ?? 500;
       payload = { error: status === 500 ? '操作失败，原数据未被覆盖。请检查磁盘与 Host 日志。' : error.message };
@@ -235,28 +241,49 @@ export const FOREVER = 4102444800000;
  * 把「本会话被雪藏」和用户写的原因交给 AI（用户 2026-12-10：「ai吃不到永久雪藏的提示词」）。
  * 做法与 time-inject / basic-memory-inject 一致：注册一条 systemPrompt runtime context，
  * 每步渲染时按当前会话 id 现读标签库——雪藏解除后这条自动消失（返回空串）。
- * @param store  标签库
- * @param context 宿主传进来的 { agent }（agent.session.id 就是当前会话）
+ * 会话所在的文件夹被雪藏时也写一行：整个文件夹一起雪藏，里面的每个会话都读得到。
+ * @param store        标签库
+ * @param context      宿主传进来的 { agent }（agent.session.id 就是当前会话）
+ * @param workspaceOf  { 会话 id: 工作区 id }，会话目录里的；不给就只看会话自己的雪藏
+ * @param workspaces   { 工作区 id: { title, path } }，用来写出文件夹的名字
  * @returns 提示文本；没雪藏、不是会话上下文、读库失败都返回空串
  */
-export function snoozePrompt(store, context, now = Date.now()) {
+export function snoozePrompt(store, context, now = Date.now(), workspaceOf, workspaces = {}) {
   try {
     const id = context?.agent?.session?.id ?? context?.agent?.id ?? null;
     if (!id) return '';
     const state = store.snapshot();
-    const until = Number(state?.snoozes?.[id]);
-    if (!until || until <= now) return '';
-    const note = String(state?.notes?.[id] || '').trim();
-    const forever = until >= FOREVER;
-    const when = forever
+    const lines = [];
+    const why = note => '雪藏原因：' + (note || '（用户没写原因）');
+    const when = until => until >= FOREVER
       ? '已永久雪藏（不会自动解除）'
       : '已雪藏到 ' + new Date(until).toLocaleString('zh-CN', { hour12: false }) + '（到点自动解除）';
-    return [
-      '[session-labels] 本会话' + when + '。',
-      '雪藏原因：' + (note || '（用户没写原因）'),
-      '雪藏的意思是「先放着、别推进」：不要主动开工，也不要替用户重新排优先级；用户在这个会话里说话会自动解除雪藏。',
-    ].join('\n');
+    const until = Number(state?.snoozes?.[id]);
+    if (until > now) {
+      lines.push('[session-labels] 本会话' + when(until) + '。', why(String(state?.notes?.[id] || '').trim()));
+    }
+    const key = workspaceOf?.[id];
+    const folderUntil = key ? folderHeldUntil(state?.folders, key, now) : 0;
+    if (folderUntil) {
+      const folder = state.folders[key];
+      lines.push('[session-labels] 本会话所在的文件夹「' + (workspaces[key]?.title || key) + '」' + when(folderUntil) + '，整个文件夹一起雪藏。', why(String(folder.note || '').trim()));
+    }
+    if (!lines.length) return '';
+    lines.push('雪藏的意思是「先放着、别推进」：不要主动开工，也不要替用户重新排优先级；用户在这个会话里说话会自动解除雪藏。');
+    return lines.join('\n');
   } catch { return ''; }
+}
+
+/**
+ * 用户在一个会话里说了话：解除这个会话的雪藏；它所在的文件夹被雪藏着的话一并解除
+ * （用户 2026-11-27：「一旦对话就解除时间压制」，文件夹同理）。
+ * @param workspaceOf { 会话 id: 工作区 id }
+ */
+export function releaseOnPrompt(store, sessionId, workspaceOf, now = Date.now()) {
+  const state = store.snapshot();
+  if (state.snoozes?.[sessionId] !== undefined) store.mutate({ op: 'unsnooze', sessionId, responded: true });
+  const key = workspaceOf?.[sessionId];
+  if (key && folderHeldUntil(state.folders, key, now)) store.mutate({ op: 'folderUnsnooze', workspaceId: key });
 }
 
 /** 新会话自动带上的标签名（用户 2026-12-06：「我所有的新的东西，默认给一个一直跑标签」）。 */
@@ -303,12 +330,10 @@ export function apply(ctx) {
       const stop = scoped.webServer.register({ kind: 'exact', path: ROUTE, auth: routeAuth, handler: handler(scoped, store, hostAuthenticates) });
       const profile = scoped.get?.('profileContext')?.name || process.env.DSH_PROFILE || 'default';
       const stopEndpoint = publishEndpoint(scoped.webServer, endpointPath(home, profile), profile);
-      // 一旦用户在被压制的会话里说话，就解除它的压制。
+      // 一旦用户在被雪藏的会话里说话，就解除它的雪藏（所在文件夹的雪藏也一并解除）。
       const offPrompt = scoped.on('session/event', (session, event) => {
         const id = session?.id ?? session?.header?.id;
-        if (id && isUserPrompt(event) && store.snapshot().snoozes?.[id] !== undefined) {
-          store.mutate({ op: 'unsnooze', sessionId: id, responded: true });
-        }
+        if (id && isUserPrompt(event)) releaseOnPrompt(store, id, cachedCatalog(home).workspaceOf);
       }, { global: true });
       // 新会话自动打默认标签：挂在宿主事件上，不依赖浏览器开着或刷新过。
       const offCreated = scoped.on('session/created', session => { autoTagSession(store, session); }, { global: true });
@@ -324,7 +349,8 @@ export function apply(ctx) {
               order: 60,
               // 原因里可能有 {{ }}，关掉插值免得渲染抛错
               interpolate: false,
-              text: context => snoozePrompt(store, context),
+              // 每步现读会话目录：会话归到哪个文件夹、文件夹叫什么，都以当前为准（目录有 3 秒缓存）
+              text: context => { const catalog = cachedCatalog(home); return snoozePrompt(store, context, Date.now(), catalog.workspaceOf, catalog.workspaces); },
             }));
           }) || (() => {});
         } catch (error) { console.warn('[session-label-tabs] 雪藏提示注入失败：' + error.message); }

@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { candidateUrls, pickSessions, sessionRows, formatRows } from '../lib/cli.js';
+import { candidateUrls, pickSessions, sessionRows, formatRows, findWorkspace, folderRows, formatFolderRows } from '../lib/cli.js';
 
 /** 临时 DSH 目录，session-labels 下放给定文件。 */
 function home(t, files) {
@@ -56,4 +56,54 @@ test('find 的输出：标签写成名字，带雪藏到几点', () => {
     { sessionId: 'b', title: '乙', updatedAt: rows[1].updatedAt, tags: [], snoozedUntil: null },
   ]);
   assert.deepEqual(formatRows(rows), ['a · 学英语 · 1小时前 · 等待中 · 雪藏到 17:00', 'b · 乙 · 0分钟前']);
+});
+
+// ── 文件夹（工作区）：认文件夹、每个文件夹一行、find 里带文件夹摊下来的雪藏（v1.4.0）──────────
+const WS1 = 'ws-11111111-1111-4111-8111-111111111111', WS2 = 'ws-22222222-2222-4222-8222-222222222222';
+const SESSIONS = {
+  workspaces: { [WS1]: { title: '标签插件dsh', path: 'E:\\WORK2027-longterm\\标签插件dsh' }, [WS2]: { title: 'smallcpu', path: 'E:\\lab\\smallcpu' } },
+  workspaceOf: { a: WS1, b: WS1, c: WS2 },
+  items: [{ sessionId: 'a' }, { sessionId: 'b' }, { sessionId: 'c' }],
+};
+
+test('认文件夹：先认完整 id，再认名字（不分大小写），最后认路径（整条相等或尾巴相等）；认不到、有歧义都照实说', () => {
+  assert.equal(findWorkspace(SESSIONS, WS1).workspaceId, WS1);
+  assert.equal(findWorkspace(SESSIONS, '标签插件dsh').workspaceId, WS1);
+  assert.equal(findWorkspace(SESSIONS, WS2).workspaceId, WS2);
+  assert.equal(findWorkspace(SESSIONS, 'SMALLCPU').workspaceId, WS2);
+  assert.equal(findWorkspace(SESSIONS, 'e:/lab/smallcpu/').workspaceId, WS2);
+  assert.equal(findWorkspace(SESSIONS, 'E:\\lab\\smallcpu').workspaceId, WS2);
+  assert.equal(findWorkspace(SESSIONS, 'lab\\smallcpu').workspaceId, WS2);
+  assert.equal(findWorkspace(SESSIONS, 'cpu'), null, '只认尾巴相等的整段路径，不做子串匹配');
+  assert.equal(findWorkspace(SESSIONS, ''), null);
+  assert.equal(findWorkspace({}, 'x'), null);
+  const twin = { workspaces: { x: { title: 'smallcpu', path: 'E:\\a' }, y: { title: 'smallcpu', path: 'E:\\b' } } };
+  assert.deepEqual(findWorkspace(twin, 'smallcpu').ambiguous, ['smallcpu（E:\\a）', 'smallcpu（E:\\b）']);
+});
+
+test('folders 的输出：每个文件夹一行，写有效标签（手动 / 自动汇总）、雪藏、置顶、会话数', () => {
+  const now = Date.now();
+  const state = {
+    tags: [{ id: 't1', name: '维护' }, { id: 't2', name: '论文' }],
+    assignments: { a: ['t1'], b: ['t2'] },
+    folders: { [WS1]: { tags: ['t1'] }, [WS2]: { snooze: now + 3600000, note: '', pinned: true } },
+  };
+  const rows = folderRows(state, SESSIONS, now);
+  assert.deepEqual(rows.map(row => [row.title, row.tags, row.manual, row.pinned, row.total]), [
+    ['标签插件dsh', ['维护'], true, false, 2],
+    ['smallcpu', [], false, true, 1],
+  ]);
+  assert.equal(rows[1].snoozedUntil, now + 3600000);
+  assert.deepEqual(folderRows({ ...state, folders: {} }, SESSIONS, now)[0].tags, ['维护', '论文'], '自动汇总 = 里面会话标签的并集');
+  const text = formatFolderRows(rows);
+  assert.equal(text[0], '标签插件dsh · 标签：维护（手动） · 2 个会话');
+  assert.equal(text[1], 'smallcpu · 没有标签 · 雪藏到 ' + (now + 3600000) + ' · 已置顶 · 1 个会话');
+});
+
+test('find 的输出：所在文件夹雪藏着的会话也带雪藏到几点（取会话自己的和文件夹的里面晚的）', () => {
+  const now = Date.now();
+  const state = { tags: [], assignments: {}, snoozes: { a: now + 1000 }, sessions: SESSIONS,
+    folders: { [WS1]: { snooze: now + 7200000 }, [WS2]: { snooze: now - 1 } } };
+  const rows = sessionRows(state, [{ sessionId: 'a' }, { sessionId: 'b' }, { sessionId: 'c' }], now);
+  assert.deepEqual(rows.map(row => row.snoozedUntil), [now + 7200000, now + 7200000, null], 'a 取晚的；b 从文件夹摊下来；c 的文件夹雪藏已到期');
 });

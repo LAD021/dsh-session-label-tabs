@@ -11,6 +11,8 @@
 //   - 会真实改动标签库：两个普通会话被短暂雪藏（线上窗口里能看到），结束后清除它们的「刚解除」标记。
 //   - 影子宿主和线上宿主共用 workspace.json：端到端里不做会写它的操作（置顶、归档）。
 //   - 影子 profile 名 e2e-shadow，脚本结束时删除。
+//   - 无头页面一加载可能就在最近用过的工作区里建出一个空白会话（2026-12-17 晚两轮各出一个，成因没查清）。
+//     每段之后脚本会报告「本次运行开始后新建的空白会话」；跑完看一眼，分不清是谁建的就别动，报给用户。
 import { spawn, spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, rmdirSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
@@ -29,7 +31,35 @@ const modulesDir = join(shadowDir, 'node_modules');
 const dshHome = join(homedir(), '.dsh');
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const results = [];
+const clock = () => new Date().toTimeString().slice(0, 8);
 const check = (requirement, pass, detail = '') => { results.push({ requirement, pass, detail }); console.log(`${pass ? 'PASS' : 'FAIL'}  ${requirement}${detail ? '  — ' + detail : ''}`); };
+// 每一步打一个时间戳：出事时好拿会话的建立时间去对（2026-12-17 晚端到端期间多出一个空白会话，日志没有时间，钉不到哪一步）
+const mark = label => console.log(`[${clock()}] ${label}`);
+/**
+ * 本次运行开始之后新建的空白会话（只读：扫会话元数据目录）。端到端不该建任何会话；多出来的就是自己造的，要认领、归档。
+ * 无头浏览器停在「选择一个工作区开始」时，一点就会在最近用过的工作区里建一个会话（2026-12-17 下午出过一次）。
+ */
+function blankSessionsSince(t0) {
+  const dir = join(dshHome, 'storages', 'session_projcache', 'sessions');
+  const out = [];
+  let names = [];
+  try { names = readdirSync(dir); } catch { return out; }
+  for (const name of names) {
+    if (!name.endsWith('.json')) continue;
+    try {
+      const record = JSON.parse(readFileSync(join(dir, name), 'utf8')).record;
+      const at = record.identity?.createdAt;
+      if (!(at >= t0) || record.rows?.sessionListMetadata?.val?.blank !== true) continue;
+      out.push({ id: name.slice(0, -5), at, cwd: record.identity?.cwd || '' });
+    } catch { /* 坏文件跳过 */ }
+  }
+  return out.sort((a, b) => a.at - b.at);
+}
+const reportBlanks = (label, t0) => {
+  const found = blankSessionsSince(t0);
+  mark(`${label}：本次运行开始后新建的空白会话 ${found.length} 个` + (found.length ? '：' + found.map(item => `${item.id.slice(0, 16)} 建于 ${new Date(item.at).toTimeString().slice(0, 8)} 工作区 ${item.cwd}`).join('；') : ''));
+  return found;
+};
 
 // ---------- 影子 profile 与宿主 ----------
 function removeShadow() {
@@ -215,14 +245,17 @@ async function tagScenario(browser, url) {
   const rows = () => sidebar.locator('[data-row-key^="session:"]').evaluateAll(els => els.map(el => el.dataset.rowKey.slice(8)));
   const mode = () => page.evaluate(() => JSON.parse(localStorage.getItem('dsh.workspace.view.v5') || '{}').orderBy);
   try {
+    mark('回归：开页面');
     await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 60000 });
     const tag = page.locator('.yxsl-railitem[title="排序测试"]');
     await tag.waitFor({ timeout: 45000 });
     if (expected.length < 3) throw new Error('Not enough fixture sessions');
     if (await page.locator('[data-row-key^="workspace:"]').count()) {
+      mark('回归：视图选项 → 单列表');
       await page.getByLabel('视图选项').first().click();
       await page.getByText('单列表').first().click();
     }
+    mark('回归：页面就绪');
     await page.waitForFunction(() => JSON.parse(localStorage.getItem('dsh.workspace.view.v5') || '{}').orderBy === 'yxsl-smart-sort');
     const track = tag.locator('.yxsl-activity');
     const geometry = await track.evaluate(bar => {
@@ -520,6 +553,7 @@ async function scenario(browser, url) {
  * 没有可见会话的文件夹都排在有会话的后面。隔离宿主里没有在跑的会话，也没有「等待中」标签，这两段验不到。
  */
 async function folderScenario(browser, url) {
+  mark('文件夹优先：开页面');
   const context = await browser.newContext({ viewport: { width: 1400, height: 9000 } });
   await context.addInitScript(() => { try { localStorage.setItem('youxia-session-labels:tidy', '1'); } catch {} });
   const page = await context.newPage();
@@ -535,17 +569,28 @@ async function folderScenario(browser, url) {
   await page.waitForSelector('[data-row-key^="workspace:"]', { timeout: 120000 });
   const api = () => page.evaluate(async () => (await fetch('/youxia-session-labels/api')).json());
   // 官方把分组键（工作区 id；未分组是空串）写在 data-row-key 上。被藏起来的行是 display:none，offsetParent 为 null。
-  const dom = () => page.$$eval('[data-row-key^="workspace:"]', els => els.map(el => ({
-    key: el.getAttribute('data-row-key').slice(10),
-    shown: el.offsetParent !== null,
-    mark: el.getAttribute('data-yxsl-fold'),
-    state: el.getAttribute('data-yxsl-foldstate'),
-    expanded: el.getAttribute('aria-expanded') === 'true',
-  })));
+  // pin / dots / tinted / tagged：文件夹行上 1.4.0 加的标记（自己置顶的图钉、标题后的标签色点、标题着色）
+  const dom = () => page.$$eval('[data-row-key^="workspace:"]', els => els.map(el => {
+    const title = el.querySelector(':scope > span > span[class*="title"]') || el.querySelector(':scope > span:nth-of-type(3) > span');
+    return {
+      key: el.getAttribute('data-row-key').slice(10),
+      shown: el.offsetParent !== null,
+      mark: el.getAttribute('data-yxsl-fold'),
+      state: el.getAttribute('data-yxsl-foldstate'),
+      expanded: el.getAttribute('aria-expanded') === 'true',
+      pin: el.getAttribute('data-yxsl-foldpin'),
+      dots: title ? Number(title.style.getPropertyValue('--yxsl-ntags') || 0) : -1,
+      tinted: title ? title.classList.contains('yxsl-title-color') : null,
+      tagged: title ? title.classList.contains('yxsl-foldtags') : null,
+    };
+  }));
   await sleep(12000);
   const state = await api();
   const now = Date.now(), pinned = new Set(state.sessions.pinned || []);
   const held = id => (state.snoozes?.[id] || 0) > now;
+  // 文件夹自己那一层（1.4.0）：自己置顶的排最前（段号 -1），自己雪藏的落在「雪藏」段、里面的会话都算雪藏
+  const own = ws => state.folders?.[ws] || {};
+  const ownHeld = ws => (own(ws).snooze || 0) > now;
   // 工作区在归属表里第一次出现的序号：同一段、同一时间戳时按它保持原来的相对顺序
   const firstIndex = new Map(), folders = new Map();
   for (const [sessionId, ws] of Object.entries(state.sessions.workspaceOf || {})) {
@@ -554,16 +599,16 @@ async function folderScenario(browser, url) {
     if (!item) continue;
     const slot = folders.get(ws) || { band: 9, at: Infinity, total: 0, held: 0 };
     slot.total++;
-    if (held(sessionId)) slot.held++;
-    const band = pinned.has(sessionId) ? 0 : held(sessionId) ? 3 : 1;
+    if (held(sessionId) || ownHeld(ws)) slot.held++;
+    const band = own(ws).pinned === true ? -1 : ownHeld(ws) || held(sessionId) ? 3 : pinned.has(sessionId) ? 0 : 1;
     if (band < slot.band || (band === slot.band && item.updatedAt < slot.at)) { slot.band = band; slot.at = item.updatedAt; }
     folders.set(ws, slot);
   }
   const oracle = [...folders.entries()].filter(([, slot]) => slot.total)
-    .sort((a, b) => a[1].band - b[1].band || a[1].at - b[1].at || firstIndex.get(a[0]) - firstIndex.get(b[0]))
+    .sort((a, b) => a[1].band - b[1].band || (a[1].band === -1 ? 0 : a[1].at - b[1].at) || firstIndex.get(a[0]) - firstIndex.get(b[0]))
     .map(([ws]) => ws);
   const total = key => folders.get(key)?.total || 0;
-  const markOf = key => (total(key) && folders.get(key).held === total(key)) ? '全部雪藏' : null;
+  const markOf = key => ownHeld(key) ? '雪藏' : (total(key) && folders.get(key).held === total(key)) ? '全部雪藏' : null;
   const nameOf = key => key.slice(0, 8) + (folders.get(key)?.total ? '' : '(空)');
 
   const rows = await dom();
@@ -577,17 +622,19 @@ async function folderScenario(browser, url) {
   const last = real.map(row => total(row.key) ? real.indexOf(row) : -1).reduce((m, v) => Math.max(m, v), -1);
   check('没有可见会话的文件夹都排在有会话的后面', real.slice(last + 1).every(row => !total(row.key)),
     `文件夹 ${real.length} 个，其中空的 ${real.filter(row => !total(row.key)).length} 个`);
-  const wrongMark = real.filter(row => row.mark !== markOf(row.key));
-  const wrongState = real.filter(row => row.mark && row.state !== 'idle');
+  // 自己雪藏的文件夹行上以「雪藏」开头、状态是 held；其余：整份都被雪藏的写「全部雪藏」，别的什么都不写
+  const wrongMark = real.filter(row => ownHeld(row.key) ? !(row.mark || '').startsWith('雪藏') : row.mark !== markOf(row.key));
+  const wrongState = real.filter(row => row.mark && row.state !== (ownHeld(row.key) ? 'held' : 'idle'));
   check('文件夹行上的状态：整份都被雪藏的写着「全部雪藏」，其余不写', !wrongMark.length && !wrongState.length,
-    wrongMark.slice(0, 3).map(row => `${nameOf(row.key)} 页面「${row.mark}」应为「${markOf(row.key)}」`).join('；') || `写了「全部雪藏」的 ${real.filter(row => row.mark).length} 个`);
+    wrongMark.slice(0, 3).map(row => `${nameOf(row.key)} 页面「${row.mark}」应为「${markOf(row.key)}」`).join('；') || `写了「全部雪藏」的 ${real.filter(row => row.mark && !ownHeld(row.key)).length} 个`);
   // 需要注意的文件夹（行上写着在跑 / 等你）自己展开是应该的；此外最多只该有「当前打开的会话」所在的那个（官方启动恢复时会展开它）
   const expanded = real.filter(row => row.expanded);
   const unexplained = expanded.filter(row => !/在跑|等你/.test(row.mark || ''));
-  check('不需要注意的文件夹不替用户展开（最多只有官方为当前会话展开的那一个）', unexplained.length <= 1 && !expanded.some(row => row.mark === '全部雪藏'),
+  check('不需要注意的文件夹不替用户展开（最多只有官方为当前会话展开的那一个）', unexplained.length <= 1 && !expanded.some(row => row.mark === '全部雪藏' || ownHeld(row.key)),
     `展开着的：${expanded.map(row => nameOf(row.key) + (row.mark ? '「' + row.mark + '」' : '')).join(' , ') || '无'}`);
 
-  // 点一个有会话的标签页签：只有「自己里面有命中会话」的文件夹留着（当前空白「新会话」所在的文件夹官方会保留，也算）
+  // 点一个有会话的标签页签：只有「自己里面有命中会话」的文件夹留着（当前空白「新会话」所在的文件夹官方会保留，也算；
+  // 1.4.0 起文件夹自己手动带这个标签的也算）
   const tag = (state.tags || []).find(item => item.showInSidebar !== false
     && Object.entries(state.assignments || {}).some(([sessionId, ids]) => ids.includes(item.id) && (state.sessions.items || []).some(entry => entry.sessionId === sessionId)));
   if (!tag) check('有带会话的侧栏标签可用来验筛选', false, '标签库里没有带可见会话的侧栏标签');
@@ -595,14 +642,15 @@ async function folderScenario(browser, url) {
     await page.$eval(`.yxsl-railitem[title="${tag.name}"]`, el => el.click());
     await sleep(1500);
     const want = new Set(Object.entries(state.assignments || {}).filter(([, ids]) => ids.includes(tag.id)).map(([sessionId]) => state.sessions.workspaceOf?.[sessionId]).filter(Boolean));
+    for (const [ws, folder] of Object.entries(state.folders || {})) if (Array.isArray(folder?.tags) && folder.tags.includes(tag.id)) want.add(ws);
     const after = (await dom()).filter(row => row.key !== '');
-    const missing = after.filter(row => row.shown && want.has(row.key) === false);
+    // shownButUnwanted：显示着、名单里没有的。其中「里面是当前空白新会话」的官方会保留，说得通；说不通的才是真多出来的（extra）
+    const shownButUnwanted = after.filter(row => row.shown && want.has(row.key) === false);
     const lost = after.filter(row => !row.shown && want.has(row.key));
-    // 页面多留出来的：只有「里面是当前空白新会话」才说得通
     const extra = [];
-    for (const row of missing) {
+    for (const row of shownButUnwanted) {
       const text = await page.evaluate(key => {
-        const all = [...document.querySelectorAll('[data-row-key^="workspace:"], [data-row-key^="session:"]')];
+        const all = [...document.querySelectorAll('[data-row-key^="workspace:"], [data-row-key="session:"]')];
         const start = all.findIndex(el => el.getAttribute('data-row-key') === 'workspace:' + key);
         const titles = [];
         for (let i = start + 1; i < all.length && !all[i].getAttribute('data-row-key').startsWith('workspace:'); i++) titles.push(all[i].textContent);
@@ -610,10 +658,13 @@ async function folderScenario(browser, url) {
       }, row.key);
       if (!/新会话|New Session/.test(text)) extra.push(nameOf(row.key));
     }
-    check('点标签页签：只有里面有命中会话的文件夹显示', !missing.length && !lost.length && !extra.length,
-      `「${tag.name}」应显示 ${want.size} 个文件夹；漏掉 ${lost.map(row => nameOf(row.key)).join(' , ') || '无'}；多出 ${extra.join(' , ') || '无'}`);
+    // 2026-12-17 修过一处判错：以前写成「显示着但名单里没有的一个都不许有」，可上面明明写着当前空白新会话所在的文件夹说得通；
+    // 当前会话所在的工作区一换，这一项就会冤枉失败（当天实际出过）。
+    check('点标签页签：只有里面有命中会话的文件夹显示', !lost.length && !extra.length,
+      `「${tag.name}」应显示 ${want.size} 个文件夹；漏掉 ${lost.map(row => nameOf(row.key)).join(' , ') || '无'}；多出 ${extra.join(' , ') || '无'}；当前新会话所在、名单外的 ${shownButUnwanted.length - extra.length} 个`);
     const marks = after.filter(row => row.shown && row.key !== '');
-    check('筛选时文件夹行的状态照常显示', !marks.filter(row => row.mark !== markOf(row.key)).length, `显示着的 ${marks.length} 个文件夹`);
+    const wrong = marks.filter(row => ownHeld(row.key) ? !(row.mark || '').startsWith('雪藏') : row.mark !== markOf(row.key));
+    check('筛选时文件夹行的状态照常显示', !wrong.length, `显示着的 ${marks.length} 个文件夹` + (wrong.length ? `；不对的：${wrong.map(row => nameOf(row.key) + '「' + row.mark + '」').join(' , ')}` : ''));
     await page.$eval('.yxsl-railitem[title="全部"]', el => el.click());
     await sleep(1500);
     const back = (await dom()).filter(row => row.key !== '');
@@ -623,21 +674,78 @@ async function folderScenario(browser, url) {
   const seen = new Set();
   for (let i = 0; i < 12; i++) { seen.add((await dom()).map(row => row.key + (row.shown ? '' : '?')).join('|')); await sleep(150); }
   check('静止时文件夹顺序不抖（约 2 秒内连采 12 次完全相同）', seen.size === 1, `出现过 ${seen.size} 种`);
+
+  // ── 1.4.0：文件夹自己的标签、置顶（还是只读：标签默认自动汇总，不写标签库就能验） ──────────────
+  // 裁判公式：文件夹的有效标签 = 手动设过的（folders[ws].tags 是数组）就用它，否则是里面会话标签的并集；
+  // 行上只画开了颜色的标签（最多三个点），标题按主标签着色（「标签符号」显示方式下只画点不着色）
+  const members = {};
+  for (const [sessionId, ws] of Object.entries(state.sessions.workspaceOf || {})) {
+    if ((state.sessions.items || []).some(entry => entry.sessionId === sessionId)) (members[ws] || (members[ws] = [])).push(sessionId);
+  }
+  const effective = ws => {
+    const manual = state.folders?.[ws]?.tags;
+    const ids = Array.isArray(manual) ? manual : [...new Set((members[ws] || []).flatMap(id => state.assignments?.[id] || []))];
+    return state.tags.filter(tag => ids.includes(tag.id));
+  };
+  const colored = ws => effective(ws).filter(tag => tag.name === '等待中' || tag.showColor !== false);
+  const marked = await dom();
+  // 「未分组」那一行（键是空串）不是文件夹，没有这些标记
+  const wrongTag = marked.filter(row => row.key).filter(row => {
+    const exp = colored(row.key).length, tint = exp > 0 && state.appearance !== 'marks';
+    return row.tagged !== (exp > 0) || row.dots !== Math.min(3, exp) || row.tinted !== tint
+      || row.pin !== (state.folders?.[row.key]?.pinned === true ? '1' : null);
+  });
+  check('文件夹行上的标签：有标签的标题后面画色点（最多三个）、按主标签着色；自己置顶的带图钉，其余什么都不写', !wrongTag.length,
+    wrongTag.slice(0, 3).map(row => `${nameOf(row.key)} 页面 色点=${row.dots} 着色=${row.tinted} 应为 色点=${Math.min(3, colored(row.key).length)} 着色=${colored(row.key).length > 0}`).join('；')
+      || `带标签的文件夹 ${marked.filter(row => row.tagged).length} 个，置顶的 ${marked.filter(row => row.pin).length} 个`);
+  // 右键文件夹：标签、置顶；解除雪藏只在雪藏时出现（隔离宿主里没有雪藏着的文件夹）。打开标签选择器也是只读的。
+  const target = marked.find(row => row.key && row.shown && total(row.key));
+  if (!target) check('有可以右键的文件夹', false, '没有带可见会话的文件夹');
+  else {
+    const row = page.locator(`[data-row-key="workspace:${target.key}"]`).first();
+    mark(`右键文件夹 ${nameOf(target.key)}（${target.key}）`);
+    await row.click({ button: 'right', timeout: 5000 });
+    await page.getByRole('menu').first().waitFor({ timeout: 5000 });
+    const labels = await page.$$eval('[role="menu"] [role="menuitem"]', els => els.map(el => el.textContent.trim()));
+    const heldFolder = (state.folders?.[target.key]?.snooze || 0) > Date.now();
+    check('右键文件夹有「标签」「置顶 / 取消置顶」，解除雪藏只在雪藏时出现',
+      labels.includes('标签') && labels.includes(state.folders?.[target.key]?.pinned === true ? '取消置顶' : '置顶') && labels.includes('解除雪藏') === heldFolder,
+      labels.join(' | '));
+    mark('点菜单里的「标签」');
+    await page.getByRole('menuitem', { name: '标签', exact: true }).click({ timeout: 5000 });
+    const picker = page.locator('.yxsl-tagpicker');
+    await picker.waitFor({ timeout: 5000 });
+    const pickerInfo = await picker.evaluate(el => ({
+      label: el.getAttribute('aria-label'), head: el.querySelector('.yxsl-filterlabel')?.textContent,
+      checked: [...el.querySelectorAll('[role="menuitemcheckbox"][aria-checked="true"]')].map(item => item.querySelector('.yxsl-grow')?.textContent),
+    }));
+    const wantNames = effective(target.key).map(tag => tag.name);
+    check('文件夹的标签选择器：列的是有效标签（自动汇总 = 里面会话标签的并集）', pickerInfo.label === '修改文件夹标签'
+      && JSON.stringify(pickerInfo.checked) === JSON.stringify(wantNames) && /自动汇总|手动维护/.test(pickerInfo.head || ''),
+      `「${nameOf(target.key)}」勾着 ${pickerInfo.checked.join('、') || '无'}；应为 ${wantNames.join('、') || '无'}；${pickerInfo.head}`);
+    mark('按 Esc 关掉选择器');
+    await page.keyboard.press('Escape');
+    await picker.waitFor({ state: 'hidden', timeout: 5000 }).catch(() => {});
+  }
+  mark('文件夹优先：这一段结束');
   check('文件夹优先这一段没有发任何写请求', posted.length === 0, posted.join(',') || '无');
   await context.close();
 }
 
 // ---------- 主流程 ----------
 let host = null, browser = null, tested = null;
+const runStart = Date.now();
 try {
   prepareShadow();
   host = await startHost();
   console.log('影子宿主已就绪');
+  mark('影子宿主就绪');
   const { chromium } = createRequire(import.meta.url)(pwDir);
   browser = await chromium.launch({ headless: true, channel: 'msedge' });
-  if (process.env.DSH_FOLDER_TEST === '1') await folderScenario(browser, host.url);
+  if (process.env.DSH_FOLDER_TEST === '1') { await folderScenario(browser, host.url); reportBlanks('文件夹优先这一段之后', runStart); }
   if (process.env.DSH_TAG_VIEW_TEST === '1') await tagScenario(browser, host.url);
   else tested = await scenario(browser, host.url);
+  reportBlanks('全部跑完', runStart);
 } catch (error) {
   check('端到端流程跑完', false, String(error).slice(0, 300));
 } finally {

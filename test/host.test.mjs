@@ -14,6 +14,8 @@ const repo = fileURLToPath(new URL('..', import.meta.url));
 const { publishEndpoint } = await import(pathToFileURL(join(repo, 'index.js')).href);
 const A = 'session-11111111-1111-4111-8111-111111111111';
 const B = 'session-22222222-2222-4222-8222-222222222222';
+// 临时库里的那个工作区（文件夹）；id 和真实的一样是 UUID
+const WS = 'ws-33333333-3333-4333-8333-333333333333';
 const writeJson = (file, value) => writeFileSync(file, JSON.stringify(value));
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -25,7 +27,7 @@ async function start() {
   writeJson(join(home, 'storages', 'workspace.json'), {
     version: 1,
     global: { archivedSessionIds: [], pinnedSessionIds: [A, B] },
-    tables: { workspaces: { 'ws-1': { path: 'E:\\w', title: 'w', sessionIds: [A, B] } } },
+    tables: { workspaces: { [WS]: { path: 'E:\\w', title: 'w', sessionIds: [A, B] } } },
   });
   mkdirSync(join(home, 'storages', 'session_projcache', 'sessions'), { recursive: true });
   for (const [id, title] of [[A, '甲'], [B, '乙']]) {
@@ -139,6 +141,60 @@ test('快照：没打标签的会话也在 items 里', async t => {
   const state = await host.api();
   // B 没有任何标签记录，也要带上明细（排序要覆盖它）
   assert.deepEqual(state.sessions.items.map(item => item.sessionId).sort(), [A, B].sort());
+});
+
+// ── 文件夹（工作区）自己的那一层（v1.4.0）────────────────────────────────────────
+
+test('文件夹的标签 / 置顶 / 雪藏：经真实 HTTP 处理器落库并回读；接口总是带 folders 和文件夹目录', async t => {
+  const host = await start(); t.after(() => host.stop());
+  const fresh = await host.api();
+  assert.deepEqual(fresh.folders, {}, '还没动过文件夹也带一个空的 folders（客户端靠这个键认宿主半边是新版）');
+  assert.deepEqual(fresh.sessions.workspaces, { [WS]: { title: 'w', path: 'E:\\w' } }, '文件夹目录：名字、路径');
+  assert.deepEqual(fresh.sessions.workspaceOf, { [A]: WS, [B]: WS });
+  const tag = (await host.api({ op: 'create', name: '维护', color: '#60A5FA' })).tags.find(item => item.name === '维护');
+  const tagged = await host.api({ op: 'folderTags', workspaceId: WS, tagIds: [tag.id, tag.id] });
+  assert.deepEqual(tagged.folders, { [WS]: { tags: [tag.id] } });
+  const pinned = await host.api({ op: 'folderPin', workspaceId: WS, pinned: true });
+  assert.deepEqual(pinned.folders[WS], { tags: [tag.id], pinned: true });
+  const held = await host.api({ op: 'folderSnooze', workspaceId: WS, until: 4102444800000, note: '整个项目暂停' });
+  assert.deepEqual(held.folders[WS], { tags: [tag.id], pinned: true, snooze: 4102444800000, note: '整个项目暂停' });
+  // 校验失败的：原数据不动
+  const rejected = await host.api({ op: 'folderTags', workspaceId: WS, tagIds: ['nope'] });
+  assert.match(rejected.error, /标签/);
+  const short = await host.api({ op: 'folderPin', workspaceId: 'ws-1', pinned: true });
+  assert.match(short.error, /工作区 ID/);
+  assert.deepEqual((await host.api()).folders[WS], held.folders[WS]);
+  const cleared = await host.api({ op: 'folderUnsnooze', workspaceId: WS });
+  assert.deepEqual(cleared.folders[WS], { tags: [tag.id], pinned: true });
+  const auto = await host.api({ op: 'folderAuto', workspaceId: WS });
+  assert.deepEqual(auto.folders[WS], { pinned: true }, '改回自动汇总只摘标签');
+  const unpinned = await host.api({ op: 'folderPin', workspaceId: WS, pinned: false });
+  assert.deepEqual(unpinned.folders, {}, '都撤掉后不留空壳');
+});
+
+test('文件夹雪藏也进系统提示（写出文件夹的名字和原因）；一对话连文件夹的雪藏一起解除', async t => {
+  const host = await start(); t.after(() => host.stop());
+  const read = id => host.promptText({ agent: { session: { id } } });
+  await host.api({ op: 'folderSnooze', workspaceId: WS, until: Date.now() + 3600000, note: '等立项' });
+  const text = read(A);
+  assert.match(text, /所在的文件夹「w」已雪藏到 .+（到点自动解除），整个文件夹一起雪藏/);
+  assert.match(text, /雪藏原因：等立项/);
+  assert.equal(text.split('\n').length, 3, '一行文件夹雪藏 + 一行原因 + 一行说明（会话自己没雪藏，不出会话那一行）');
+  // 会话自己也雪藏着：两段都写，会话的在前
+  await host.api({ op: 'snooze', sessionId: B, until: 4102444800000 });
+  const both = read(B);
+  assert.match(both, /本会话已永久雪藏/);
+  assert.ok(both.indexOf('本会话已永久雪藏') < both.indexOf('文件夹「w」已雪藏到'));
+  // 用户在里面的一个会话里说话：会话自己的和文件夹的雪藏一起解除
+  host.emit(B, { kind: 'user' });
+  const state = await host.api();
+  assert.equal(state.snoozes[B], undefined);
+  assert.deepEqual(state.folders, {}, '文件夹雪藏一并解除，空壳不留');
+  assert.equal(read(A), '');
+  // 系统注入的不解除
+  await host.api({ op: 'folderSnooze', workspaceId: WS, until: Date.now() + 3600000 });
+  host.emit(A, { kind: 'time-context', form: 'snapshot' });
+  assert.ok((await host.api()).folders[WS].snooze > Date.now(), '系统注入不解除文件夹雪藏');
 });
 
 test('到期清扫：到期的雪藏在出快照时搬进 released', async t => {

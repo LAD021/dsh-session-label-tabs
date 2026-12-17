@@ -105,3 +105,62 @@ test('会话 ID 太短不收：截坏的 id（"s"、"2"、"session-1"）写不�
   const good = 'session-cccccccc-cccc-4ccc-8ccc-cccccccccccc';
   assert.deepEqual(reduce(base(), { op: 'assign', id: 't1', sessionId: good, enabled: true }).assignments[good], ['t1']);
 });
+
+// ── 文件夹（工作区）自己的那一层：标签、雪藏、置顶（v1.4.0）──────────────────────────
+// 工作区 id 是 UUID（36 位），和会话 id 一样不收短的
+const WA = 'ws-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', WB = 'ws-bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+
+test('文件夹标签：folderTags 写手动列表（空列表也是手动）；folderAuto 改回自动汇总；清空的文件夹不留空壳', () => {
+  const initial = base();
+  assert.equal('folders' in initial, false, '老库没有 folders 这一块');
+  const manual = reduce(initial, { op: 'folderTags', workspaceId: WA, tagIds: ['t2', 't1', 't2'] });
+  assert.deepEqual(manual.folders, { [WA]: { tags: ['t2', 't1'] } });
+  assert.equal('folders' in initial, false, '不改写传入的旧状态');
+  const empty = reduce(manual, { op: 'folderTags', workspaceId: WB, tagIds: [] });
+  assert.deepEqual(empty.folders[WB], { tags: [] }, '空列表 = 手动设成「一个都不要」，不是自动汇总');
+  const back = reduce(empty, { op: 'folderAuto', workspaceId: WA });
+  assert.deepEqual(back.folders, { [WB]: { tags: [] } }, 'WA 改回自动汇总后清掉；WB 仍是手动空列表');
+  const none = reduce(back, { op: 'folderAuto', workspaceId: WB });
+  assert.equal('folders' in none, false, '都清空后不留 folders 空对象');
+  // 校验：标签必须存在、tagIds 必须是数组、工作区 id 不收短的
+  assert.throws(() => reduce(initial, { op: 'folderTags', workspaceId: WA, tagIds: ['nope'] }));
+  assert.throws(() => reduce(initial, { op: 'folderTags', workspaceId: WA, tagIds: 't1' }), /tagIds/);
+  assert.throws(() => reduce(initial, { op: 'folderTags', workspaceId: 'ws-short', tagIds: [] }), /工作区 ID/);
+});
+
+test('删除标签时，文件夹手动列表里的它一并摘掉', () => {
+  const manual = reduce(base(), { op: 'folderTags', workspaceId: WA, tagIds: ['t1', 't2'] });
+  const removed = reduce(manual, { op: 'remove', id: 't1' });
+  assert.deepEqual(removed.folders[WA], { tags: ['t2'] });
+  assert.equal(removed.tags.some(tag => tag.id === 't1'), false);
+});
+
+test('文件夹雪藏：folderSnooze / folderUnsnooze；到期在 releaseDue 里直接清掉（文件夹不挂「刚解除」标记）', () => {
+  const now = Date.now(), until = now + 3600000;
+  const held = reduce(base(), { op: 'folderSnooze', workspaceId: WA, until, note: '  等评审  ' });
+  assert.deepEqual(held.folders[WA], { snooze: until, note: '等评审' });
+  const forever = reduce(held, { op: 'folderSnooze', workspaceId: WB, until: FOREVER + 12345 });
+  assert.equal(forever.folders[WB].snooze, FOREVER, '超过 FOREVER 的一律记成 FOREVER');
+  assert.equal(forever.folders[WA].note, '等评审');
+  const cleared = reduce(forever, { op: 'folderUnsnooze', workspaceId: WA });
+  assert.deepEqual(cleared.folders, { [WB]: { snooze: FOREVER } }, '解除时连同原因清掉，空壳不留');
+  // 到期：会话的搬进 released，文件夹的直接清；没到期的不动
+  assert.equal(releaseDue(forever, until - 1), forever);
+  const swept = releaseDue(forever, until);
+  assert.deepEqual(swept.folders, { [WB]: { snooze: FOREVER } });
+  assert.deepEqual(swept.released, {}, '没有到期的会话雪藏时不往 released 里搬');
+  assert.equal(swept.revision, forever.revision + 1);
+  // 校验：过去的时间不收、原因太长截到 200、原因必须是字符串
+  assert.throws(() => reduce(base(), { op: 'folderSnooze', workspaceId: WA, until: 1 }), /将来/);
+  assert.equal(reduce(base(), { op: 'folderSnooze', workspaceId: WA, until, note: '长'.repeat(300) }).folders[WA].note.length, 200);
+  assert.throws(() => reduce(base(), { op: 'folderSnooze', workspaceId: WA, until, note: 5 }), /note/);
+});
+
+test('文件夹置顶：folderPin 写 / 撤；和标签、雪藏存在同一个文件夹条目里', () => {
+  const pinned = reduce(base(), { op: 'folderPin', workspaceId: WA, pinned: true });
+  assert.deepEqual(pinned.folders, { [WA]: { pinned: true } });
+  const both = reduce(reduce(pinned, { op: 'folderTags', workspaceId: WA, tagIds: ['t1'] }), { op: 'folderPin', workspaceId: WA, pinned: false });
+  assert.deepEqual(both.folders[WA], { tags: ['t1'] }, '取消置顶不动标签');
+  assert.equal('folders' in reduce(pinned, { op: 'folderPin', workspaceId: WA, pinned: false }), false);
+  assert.throws(() => reduce(base(), { op: 'folderPin', workspaceId: WA, pinned: 'yes' }), /布尔/);
+});

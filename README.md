@@ -51,6 +51,21 @@ DSH 会话标签**页签**：在侧栏会话列表上方按标签分页签，点
 - **自动展开**：有会话在跑或等你处理的文件夹自己展开，停下来后收回去；你手动开合过的不动。
 - 第一次启用会把「分组方式」从单列表换成按工作区（只换一次）。文件夹自动排序时拖动文件夹不生效，要手动拖先关掉开关。
 
+### 文件夹自己的标签、置顶、雪藏（1.4.0）
+
+文件夹（工作区）是和会话同等的对象：
+
+```
+📌📁 江湖救急                      等你 1        ← 右键 → 置顶：排在所有文件夹前面
+📁 标签插件dsh ●                  在跑 1/3      ← 标题按主标签着色，后面是标签色点
+📁 旧项目                         雪藏 · 明天 04:00 解锁   ← 整个文件夹被雪藏（AI 设的），里面的会话都算雪藏
+```
+
+- **标签**：默认是里面会话标签的并集（自动汇总）。右键文件夹 → 标签，改过之后以手动为准；手动打在文件夹上的标签，里面的每个会话都算带上。「改回自动汇总」可以还原。
+- **置顶**：右键文件夹 → 置顶。
+- **雪藏**：只给 AI 用，没有界面入口（`node scripts/labels.mjs snooze --folder <名字|路径>`，见 [docs/snooze.md](./docs/snooze.md)）。右键里的「解除雪藏」只在雪藏时出现。你在里面的任何一个会话里说话，文件夹的雪藏一并解除。
+- **筛选**：文件夹的有效标签命中了，整个文件夹留下；里面的会话按各自的有效标签筛。
+
 一键验证：`npm test`（单测）、`DSH_FOLDER_TEST=1 node scripts/e2e.mjs`（隔离宿主里验文件夹顺序、筛选、状态行；原有端到端同时跑）。
 
 ## 安装
@@ -152,8 +167,12 @@ CLI 怎么找到正在运行的 dsh：`--url` → 环境变量 `DSH_WEB_URL`（d
 | `archive` | `{op:"archive", sessionId, archived:true\|false}` | `ctx.workspaceController.archiveSession / unarchiveSession` |
 | `snooze` | `{op:"snooze", sessionId, until}` | 标签库的 `snoozes`（AI 专用，见 [docs/snooze.md](./docs/snooze.md)） |
 | `unsnooze` | `{op:"unsnooze", sessionId}` | 同上 |
+| `folderTags` / `folderAuto` | `{op:"folderTags", workspaceId, tagIds:[…]}` / `{op:"folderAuto", workspaceId}` | 标签库的 `folders`：文件夹手动设的标签（空数组也算手动）/ 改回自动汇总（1.4.0） |
+| `folderSnooze` / `folderUnsnooze` | `{op:"folderSnooze", workspaceId, until, note?}` / `{op:"folderUnsnooze", workspaceId}` | 整个文件夹雪藏（里面的会话都算雪藏）/ 解除（AI 专用） |
+| `folderPin` | `{op:"folderPin", workspaceId, pinned:true\|false}` | 文件夹排到最前 |
 
 CLI：`node scripts/labels.mjs rename <id|this> 新标题`、`... archive <id>`、`... unarchive <id>`、`... snooze <id> +2h|17:00`、`... unsnooze <id>`。
+文件夹：`... tag|untag --folder <文件夹> <标签名…>`、`... autotags <文件夹>`、`... snooze|unsnooze --folder <文件夹>`、`... pin|unpin --folder <文件夹>`、`... folders`（`<文件夹>` 可写工作区 id、名字或路径）。
 
 ## 技能：让 AI 助手会改标签、雪藏、改名、归档
 
