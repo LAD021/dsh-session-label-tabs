@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { rankSessions, rankPinned, runningIds, RUNNING_GRACE_MS, activeSnoozes, nextUnlock, unlockLabel, FOREVER, countable } from '../lib/rank.js';
+import { rankSessions, rankPinned, runningIds, RUNNING_GRACE_MS, activeSnoozes, nextUnlock, unlockLabel, FOREVER, countable, sessionBand, rankFolders } from '../lib/rank.js';
 
 const item = (sessionId, updatedAt, blank = false) => ({ sessionId, updatedAt, blank });
 const NOW = 1_000_000;
@@ -111,4 +111,42 @@ test('rankPinned：置顶块按同一套规则排（没在跑的旧→新 → �
   const pinned = ['spin', 'wait', 'hold', 'fresh', 'ghost', 'old', 'mid'];
   const out = rankPinned({ items, pinned, waiting: new Set(['wait']), snoozes: { hold: NOW + 5000 }, running: new Set(['spin']), now: NOW });
   assert.deepEqual(out, ['old', 'mid', 'fresh', 'spin', 'hold', 'wait', 'ghost']);
+});
+
+test('sessionBand：置顶 0 → 没在跑 1 → 正在跑 2 → 被雪藏 3 → 等待中 4；空白会话不参与', () => {
+  const rule = { pinned: ['pin'], waiting: new Set(['wait']), snoozes: { hold: NOW + 5000, due: NOW - 1 }, running: new Set(['spin']), now: NOW };
+  assert.equal(sessionBand(item('pin', 1), rule), 0);
+  assert.equal(sessionBand(item('idle', 1), rule), 1);
+  assert.equal(sessionBand(item('spin', 1), rule), 2);
+  assert.equal(sessionBand(item('hold', 1), rule), 3);
+  assert.equal(sessionBand(item('due', 1), rule), 1, '到期的雪藏不算雪藏');
+  assert.equal(sessionBand(item('wait', 1), rule), 4);
+  assert.equal(sessionBand(item('blank', 1, true), rule), undefined);
+});
+
+test('rankFolders：文件夹落在它里面最靠前的一段（置顶 → 没在跑 → 在跑 → 雪藏 → 等待中 → 空）；空文件夹保持原顺序沉底', () => {
+  const items = [item('p', 900), item('idle-old', 100), item('idle-new', 950), item('spin', 700), item('hold', 500), item('wait', 50), item('blank', 9, true)];
+  const byWorkspace = { p: 'w-pin', 'idle-old': 'w-idle', 'idle-new': 'w-idle', spin: 'w-run', hold: 'w-hold', wait: 'w-wait', blank: 'w-empty' };
+  const order = ['w-empty', 'w-hold', 'w-run', 'w-wait', 'w-idle', 'w-pin'];
+  const out = rankFolders({ items, byWorkspace, order, pinned: ['p'], waiting: new Set(['wait']), snoozes: { hold: FOREVER }, running: new Set(['spin']), now: NOW });
+  assert.deepEqual(out.order, ['w-pin', 'w-idle', 'w-run', 'w-hold', 'w-wait', 'w-empty']);
+  assert.deepEqual(out.bands, { 'w-pin': 0, 'w-idle': 1, 'w-run': 2, 'w-hold': 3, 'w-wait': 4, 'w-empty': 9 });
+  assert.deepEqual(order, ['w-empty', 'w-hold', 'w-run', 'w-wait', 'w-idle', 'w-pin'], '不改动传入的原顺序');
+});
+
+test('rankFolders：同一段里，按落在这一段里的会话中越久没动的在前；文件夹里有没在跑的就按没在跑的那段排', () => {
+  const items = [
+    item('a-old', 100), item('a-spin', 990),   // w-a：没在跑的旧会话决定位置
+    item('b-mid', 300),                        // w-b
+    item('c-spin-old', 200), item('c-spin-new', 900), // w-c：只有在跑的，按最旧的那个排
+    item('d-spin', 800),
+  ];
+  const byWorkspace = Object.fromEntries(items.map(entry => [entry.sessionId, entry.sessionId[0] === 'a' ? 'w-a' : 'w-' + entry.sessionId[0]]));
+  const out = rankFolders({ items, byWorkspace, order: ['w-c', 'w-d', 'w-b', 'w-a'], running: new Set(['a-spin', 'c-spin-old', 'c-spin-new', 'd-spin']), now: NOW });
+  assert.deepEqual(out.order, ['w-a', 'w-b', 'w-c', 'w-d']);
+});
+
+test('rankFolders：没有可见会话的文件夹都在最后、保持原顺序；order 之外的工作区不出现', () => {
+  const out = rankFolders({ items: [item('x', 5)], byWorkspace: { x: 'w-x', y: 'w-not-listed' }, order: ['w-2', 'w-x', 'w-1'] });
+  assert.deepEqual(out.order, ['w-x', 'w-2', 'w-1']);
 });

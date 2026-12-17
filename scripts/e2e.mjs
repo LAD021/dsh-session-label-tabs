@@ -84,7 +84,11 @@ function lightenPatch(from, to) {
       continue;
     }
     out.push(lines[i]);
-    if (/^ {2}name: dsh-credits$/.test(lines[i]) && /^- id: dsh-credits$/.test(lines[i - 1])) out.push('  disabled: true');
+    // dsh-credits、dsh-browser-cdp 在影子宿主里停掉。
+    // dsh-browser-cdp 一挂载就给共用状态发「停」（ego-browser --stop）并覆盖激活文件，会把正式宿主里正在跑的智能体浏览器停掉
+    //（2026-12-13 出过，见 dsh-sidebar-browser-replacement）；侧栏端到端用不上它。
+    const quiet = /^- id: (dsh-credits|dsh-browser-cdp)$/.exec(lines[i - 1]);
+    if (quiet && lines[i] === '  name: ' + quiet[1]) out.push('  disabled: true');
   }
   // MCP 都删掉后 insert 段可能空了：空着不要
   for (let k = out.length - 1; k >= 0; k--) if (out[k] === '- insert:' && !(indentOf(out[k + 1] ?? '') > 2)) out.splice(k, 1);
@@ -363,8 +367,10 @@ async function scenario(browser, url) {
   await page.route('**/youxia-session-labels/api', async route => {
     const req = route.request();
     if (req.method() === 'GET' && forceReorder) {
-      const res = await route.fetch();
-      const json = await res.json();
+      // 宿主中途没了（或收尾时被停掉）时 fetch 会直接抛。在路由回调里抛出去没人接，整个流程当场崩掉，finally 里的
+      // 停宿主、拆影子 profile 都跑不到（2026-12-17 出过一次：影子目录和网页地址文件留在盘上）。这里接住、断开这条请求就算了。
+      let res, json;
+      try { res = await route.fetch(); json = await res.json(); } catch { await route.abort().catch(() => {}); return; }
       const first = json.sessions && json.sessions.items.find(item => item.sessionId === (json.sessions.pinned || [])[0]);
       if (first) first.updatedAt = Date.now();
       await route.fulfill({ response: res, json });
@@ -508,6 +514,119 @@ async function scenario(browser, url) {
   return [A, B, releasedBefore];
 }
 
+/**
+ * 文件夹优先（按工作区分组的真实侧栏）。只读：不发任何写请求，不改标签库。
+ * 裁判公式独立于插件实现：文件夹落在它里面最靠前的那一段（置顶 → 没在跑的 → 被雪藏的），同一段里越久没动的在前，
+ * 没有可见会话的文件夹都排在有会话的后面。隔离宿主里没有在跑的会话，也没有「等待中」标签，这两段验不到。
+ */
+async function folderScenario(browser, url) {
+  const context = await browser.newContext({ viewport: { width: 1400, height: 9000 } });
+  await context.addInitScript(() => { try { localStorage.setItem('youxia-session-labels:tidy', '1'); } catch {} });
+  const page = await context.newPage();
+  const posted = [];
+  await page.route('**/youxia-session-labels/api', async route => {
+    const req = route.request();
+    if (req.method() === 'POST') posted.push(JSON.parse(req.postData() || '{}').op);
+    await route.continue();
+  });
+  page.on('pageerror', error => console.log('PAGE-ERR', String(error).slice(0, 160)));
+  page.on('console', message => { if (message.type() === 'error') console.log('CONSOLE-ERR', message.text().slice(0, 400)); });
+  await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 60000 });
+  await page.waitForSelector('[data-row-key^="workspace:"]', { timeout: 120000 });
+  const api = () => page.evaluate(async () => (await fetch('/youxia-session-labels/api')).json());
+  // 官方把分组键（工作区 id；未分组是空串）写在 data-row-key 上。被藏起来的行是 display:none，offsetParent 为 null。
+  const dom = () => page.$$eval('[data-row-key^="workspace:"]', els => els.map(el => ({
+    key: el.getAttribute('data-row-key').slice(10),
+    shown: el.offsetParent !== null,
+    mark: el.getAttribute('data-yxsl-fold'),
+    state: el.getAttribute('data-yxsl-foldstate'),
+    expanded: el.getAttribute('aria-expanded') === 'true',
+  })));
+  await sleep(12000);
+  const state = await api();
+  const now = Date.now(), pinned = new Set(state.sessions.pinned || []);
+  const held = id => (state.snoozes?.[id] || 0) > now;
+  // 工作区在归属表里第一次出现的序号：同一段、同一时间戳时按它保持原来的相对顺序
+  const firstIndex = new Map(), folders = new Map();
+  for (const [sessionId, ws] of Object.entries(state.sessions.workspaceOf || {})) {
+    if (!firstIndex.has(ws)) firstIndex.set(ws, firstIndex.size);
+    const item = state.sessions.items.find(entry => entry.sessionId === sessionId);
+    if (!item) continue;
+    const slot = folders.get(ws) || { band: 9, at: Infinity, total: 0, held: 0 };
+    slot.total++;
+    if (held(sessionId)) slot.held++;
+    const band = pinned.has(sessionId) ? 0 : held(sessionId) ? 3 : 1;
+    if (band < slot.band || (band === slot.band && item.updatedAt < slot.at)) { slot.band = band; slot.at = item.updatedAt; }
+    folders.set(ws, slot);
+  }
+  const oracle = [...folders.entries()].filter(([, slot]) => slot.total)
+    .sort((a, b) => a[1].band - b[1].band || a[1].at - b[1].at || firstIndex.get(a[0]) - firstIndex.get(b[0]))
+    .map(([ws]) => ws);
+  const total = key => folders.get(key)?.total || 0;
+  const markOf = key => (total(key) && folders.get(key).held === total(key)) ? '全部雪藏' : null;
+  const nameOf = key => key.slice(0, 8) + (folders.get(key)?.total ? '' : '(空)');
+
+  const rows = await dom();
+  const real = rows.filter(row => row.key !== '');
+  const withSessions = real.filter(row => total(row.key));
+  const gotOrder = withSessions.map(row => row.key).join('|'), wantOrder = oracle.join('|');
+  const at = (() => { let i = 0; while (i < withSessions.length && i < oracle.length && withSessions[i].key === oracle[i]) i++; return i; })();
+  check('文件夹和会话同一条阶梯：置顶 → 没在跑的（旧→新）→ 雪藏的', gotOrder === wantOrder,
+    gotOrder === wantOrder ? `有会话的文件夹 ${oracle.length} 个；雪藏到整份都压住的 ${withSessions.filter(row => markOf(row.key)).length} 个`
+      : `第 ${at} 个起：页面 [${withSessions.slice(Math.max(0, at - 1), at + 3).map(row => nameOf(row.key)).join(' , ')}] 期望 [${oracle.slice(Math.max(0, at - 1), at + 3).map(nameOf).join(' , ')}]`);
+  const last = real.map(row => total(row.key) ? real.indexOf(row) : -1).reduce((m, v) => Math.max(m, v), -1);
+  check('没有可见会话的文件夹都排在有会话的后面', real.slice(last + 1).every(row => !total(row.key)),
+    `文件夹 ${real.length} 个，其中空的 ${real.filter(row => !total(row.key)).length} 个`);
+  const wrongMark = real.filter(row => row.mark !== markOf(row.key));
+  const wrongState = real.filter(row => row.mark && row.state !== 'idle');
+  check('文件夹行上的状态：整份都被雪藏的写着「全部雪藏」，其余不写', !wrongMark.length && !wrongState.length,
+    wrongMark.slice(0, 3).map(row => `${nameOf(row.key)} 页面「${row.mark}」应为「${markOf(row.key)}」`).join('；') || `写了「全部雪藏」的 ${real.filter(row => row.mark).length} 个`);
+  // 需要注意的文件夹（行上写着在跑 / 等你）自己展开是应该的；此外最多只该有「当前打开的会话」所在的那个（官方启动恢复时会展开它）
+  const expanded = real.filter(row => row.expanded);
+  const unexplained = expanded.filter(row => !/在跑|等你/.test(row.mark || ''));
+  check('不需要注意的文件夹不替用户展开（最多只有官方为当前会话展开的那一个）', unexplained.length <= 1 && !expanded.some(row => row.mark === '全部雪藏'),
+    `展开着的：${expanded.map(row => nameOf(row.key) + (row.mark ? '「' + row.mark + '」' : '')).join(' , ') || '无'}`);
+
+  // 点一个有会话的标签页签：只有「自己里面有命中会话」的文件夹留着（当前空白「新会话」所在的文件夹官方会保留，也算）
+  const tag = (state.tags || []).find(item => item.showInSidebar !== false
+    && Object.entries(state.assignments || {}).some(([sessionId, ids]) => ids.includes(item.id) && (state.sessions.items || []).some(entry => entry.sessionId === sessionId)));
+  if (!tag) check('有带会话的侧栏标签可用来验筛选', false, '标签库里没有带可见会话的侧栏标签');
+  else {
+    await page.$eval(`.yxsl-railitem[title="${tag.name}"]`, el => el.click());
+    await sleep(1500);
+    const want = new Set(Object.entries(state.assignments || {}).filter(([, ids]) => ids.includes(tag.id)).map(([sessionId]) => state.sessions.workspaceOf?.[sessionId]).filter(Boolean));
+    const after = (await dom()).filter(row => row.key !== '');
+    const missing = after.filter(row => row.shown && want.has(row.key) === false);
+    const lost = after.filter(row => !row.shown && want.has(row.key));
+    // 页面多留出来的：只有「里面是当前空白新会话」才说得通
+    const extra = [];
+    for (const row of missing) {
+      const text = await page.evaluate(key => {
+        const all = [...document.querySelectorAll('[data-row-key^="workspace:"], [data-row-key^="session:"]')];
+        const start = all.findIndex(el => el.getAttribute('data-row-key') === 'workspace:' + key);
+        const titles = [];
+        for (let i = start + 1; i < all.length && !all[i].getAttribute('data-row-key').startsWith('workspace:'); i++) titles.push(all[i].textContent);
+        return titles.join(' ');
+      }, row.key);
+      if (!/新会话|New Session/.test(text)) extra.push(nameOf(row.key));
+    }
+    check('点标签页签：只有里面有命中会话的文件夹显示', !missing.length && !lost.length && !extra.length,
+      `「${tag.name}」应显示 ${want.size} 个文件夹；漏掉 ${lost.map(row => nameOf(row.key)).join(' , ') || '无'}；多出 ${extra.join(' , ') || '无'}`);
+    const marks = after.filter(row => row.shown && row.key !== '');
+    check('筛选时文件夹行的状态照常显示', !marks.filter(row => row.mark !== markOf(row.key)).length, `显示着的 ${marks.length} 个文件夹`);
+    await page.$eval('.yxsl-railitem[title="全部"]', el => el.click());
+    await sleep(1500);
+    const back = (await dom()).filter(row => row.key !== '');
+    check('回到「全部」：文件夹全部回来', back.every(row => row.shown), `隐藏着的 ${back.filter(row => !row.shown).length} 个`);
+  }
+
+  const seen = new Set();
+  for (let i = 0; i < 12; i++) { seen.add((await dom()).map(row => row.key + (row.shown ? '' : '?')).join('|')); await sleep(150); }
+  check('静止时文件夹顺序不抖（约 2 秒内连采 12 次完全相同）', seen.size === 1, `出现过 ${seen.size} 种`);
+  check('文件夹优先这一段没有发任何写请求', posted.length === 0, posted.join(',') || '无');
+  await context.close();
+}
+
 // ---------- 主流程 ----------
 let host = null, browser = null, tested = null;
 try {
@@ -516,6 +635,7 @@ try {
   console.log('影子宿主已就绪');
   const { chromium } = createRequire(import.meta.url)(pwDir);
   browser = await chromium.launch({ headless: true, channel: 'msedge' });
+  if (process.env.DSH_FOLDER_TEST === '1') await folderScenario(browser, host.url);
   if (process.env.DSH_TAG_VIEW_TEST === '1') await tagScenario(browser, host.url);
   else tested = await scenario(browser, host.url);
 } catch (error) {

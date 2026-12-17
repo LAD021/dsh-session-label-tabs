@@ -217,6 +217,50 @@ window.__ModuleLoader__.load({
       }
       return Object.fromEntries([...groups].map(([key, group]) => [key, orderOf(group, rule)]));
     }
+
+    /**
+     * 一个会话现在落在哪一段，分法与 orderOf 相同：
+     *   0 置顶 → 1 没在跑的 → 2 正在跑 → 3 被雪藏 → 4 等待中。空白会话不参与，返回 undefined。
+     * @param item    { sessionId, updatedAt, blank }
+     * @param pinned  置顶的会话 id
+     */
+    function sessionBand(item, { pinned = [], waiting = new Set(), snoozes = {}, running = new Set(), now = Date.now() }) {
+      if (!item || item.blank) return undefined;
+      const id = item.sessionId;
+      // pinned 可以是数组，也可以是集合（客户端里置顶是 Set）。不写 instanceof：客户端和测试不在同一个 realm，跨域的 Set 认不出来。
+      const isPinned = typeof pinned?.has === 'function' ? pinned.has(id) : Array.isArray(pinned) ? pinned.includes(id) : false;
+      if (isPinned) return 0;
+      if (waiting.has(id)) return 4;
+      if (activeSnoozes(snoozes, now).has(id)) return 3;
+      if (running.has(id)) return 2;
+      return 1;
+    }
+
+    /**
+     * 文件夹（工作区）的顺序，和会话走同一条阶梯：
+     *   有置顶会话的 → 里面有没在跑的 → 里面只有在跑的 → 里面的会话全被雪藏 → 里面只有等待中的 → 空文件夹。
+     * 文件夹落在它里面最靠前的那一段；同一段里按「落在这一段里的会话中越久没动的」排（越久没动越靠上）。
+     * 空文件夹保持原来的相对顺序，沉在最后。
+     * @param items       侧栏可见的会话
+     * @param byWorkspace { 会话 id: 工作区 id }
+     * @param order       文件夹原来的顺序（工作区 id，前 → 后）
+     * @returns { order: 工作区 id 的新顺序（与 order 是同一组 id）, bands: { 工作区 id: 段号 } }
+     */
+    function rankFolders({ items, byWorkspace, order = [], pinned = [], waiting = new Set(), snoozes = {}, running = new Set(), now = Date.now() }) {
+      const rule = { pinned, waiting, snoozes, running, now };
+      const slots = new Map(order.map((id, index) => [id, { id, index, band: 9, at: 0 }]));
+      for (const item of items) {
+        const key = byWorkspace?.[item.sessionId];
+        const slot = typeof key === 'string' ? slots.get(key) : undefined;
+        if (!slot) continue;
+        const band = sessionBand(item, rule);
+        if (band === undefined) continue;
+        const at = Number(item.updatedAt) || 0;
+        if (band < slot.band || (band === slot.band && at < slot.at)) { slot.band = band; slot.at = at; }
+      }
+      const ranked = [...slots.values()].sort((left, right) => left.band - right.band || (left.band === 9 ? 0 : left.at - right.at) || left.index - right.index);
+      return { order: ranked.map(slot => slot.id), bands: Object.fromEntries(ranked.map(slot => [slot.id, slot.band])) };
+    }
     /* RANK_MODULE_END */
     // 智能排序写进官方视图存储的自定义排序值：非「最近更新」即走手动账本，
     // 且宿主的顺序同步只在「手动排序」下运行，不会把它冲掉。
@@ -225,6 +269,52 @@ window.__ModuleLoader__.load({
     const FLAT_ORDER_KEY = '__flat_session_order__';
     function protectOrder(actions, f) {
       return !filterActive(f) ? actions : { ...actions, syncSessionOrders() {}, setSessionOrder() {} };
+    }
+    /**
+     * 文件夹行上的状态文字和配色（纯函数，便于测试）。
+     * @param entry { total, running, waiting, held } 这个文件夹里可见会话的统计；没有会话时返回空文字
+     * @returns { text, state }，state 是 running / waiting / idle
+     */
+    function folderSummary(entry) {
+      if (!entry || !entry.total) return { text: '', state: 'idle' };
+      const parts = [];
+      if (entry.waiting) parts.push('等你 ' + entry.waiting);
+      if (entry.running) parts.push('在跑 ' + entry.running + '/' + entry.total);
+      if (!parts.length && entry.held === entry.total) parts.push('全部雪藏');
+      return { text: parts.join(' · '), state: entry.running ? 'running' : entry.waiting ? 'waiting' : 'idle' };
+    }
+    /** 把指定的文件夹行藏起来的样式规则。keys 是官方的分组键（工作区 id）。 */
+    function folderHideRule(keys) {
+      return keys.map(key => `[data-row-key="workspace:${String(key).replace(/["\\]/g, ch => '\\' + ch)}"]{display:none!important}`).join('');
+    }
+    /**
+     * 文件夹之间的父子关系（官方「按工作区树」的规则：每个工作区挂在最近的已注册祖先目录之下）。
+     * @param items 官方 workspaces 快照的 items（有 workspaceId 和 path）
+     * @returns { 工作区 id: 父工作区 id }，没有父的不出现
+     */
+    function folderParents(items) {
+      const paths = (items || []).map(item => [item.workspaceId, String(item.path || '').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()]);
+      const out = {};
+      for (const [id, path] of paths) {
+        let deepest = 0, parent;
+        for (const [other, candidate] of paths) {
+          if (other === id || !candidate || candidate.length <= deepest || !path.startsWith(candidate + '/')) continue;
+          deepest = candidate.length; parent = other;
+        }
+        if (parent !== undefined) out[id] = parent;
+      }
+      return out;
+    }
+    /**
+     * 筛选生效时要藏起来的文件夹：自己和所有后代里都没有命中会话的。
+     * @param ids     全部文件夹（工作区 id）
+     * @param shown   自己里面有命中会话（或当前空白新会话）的文件夹
+     * @param parents folderParents 的结果；父文件夹被藏起来时它的子文件夹也跟着看不见，所以命中的子文件夹要把祖先一起留下
+     */
+    function hiddenFoldersOf(ids, shown, parents = {}) {
+      const keep = new Set(shown);
+      for (const id of shown) for (let at = parents[id]; at !== undefined && !keep.has(at); at = parents[at]) keep.add(at);
+      return ids.filter(id => !keep.has(id));
     }
     function sessionRows(assignments, tagId, sessions, archivedIds) {
       const archived = new Set(archivedIds);
@@ -327,10 +417,14 @@ window.__ModuleLoader__.load({
 .yxsl-railflyname{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis}
 .yxsl-railcount{font-size:11px;opacity:.5;font-variant-numeric:tabular-nums}
 .yxsl-shellbody{flex:1 1 auto;min-width:0;min-height:0;height:100%;display:flex;flex-direction:column;overflow:hidden}
+.yxsl-shell [data-row-key^="workspace:"][data-yxsl-fold]::after{content:attr(data-yxsl-fold);flex:none;padding-inline-start:6px;font-size:11px;line-height:16px;font-variant-numeric:tabular-nums;white-space:nowrap;color:var(--dsw-alias-label-tertiary,#888)}
+.yxsl-shell [data-row-key^="workspace:"][data-yxsl-foldstate="running"]::after,.yxsl-shell [data-row-key^="workspace:"][data-yxsl-foldstate="running"]>span:first-child{color:light-dark(#087C80,#54D8D1)}
+.yxsl-shell [data-row-key^="workspace:"][data-yxsl-foldstate="waiting"]::after{color:light-dark(#9A5B00,#FBBF56)}
 `;
     return {
       // Exposed pure helpers permit regression tests without a browser or private APIs.
       matches, filterSnapshot, protectOrder, filterSearch, sessionRows, followTarget, newSessions, autoTagPlan, DEFAULT_TAG, autoTags, rankSessions, rankPinned, runningIds, RUNNING_GRACE_MS, activeSnoozes, nextUnlock, unlockParts, unlockLabel, countable,
+      sessionBand, rankFolders, folderSummary, folderHideRule, folderParents, hiddenFoldersOf,
       inject: ['slots', 'contextMenus', 'uiWorkspace'],
       apply(ctx) {
         let alive = true, reading, requestSerial = 0, timer;
@@ -344,6 +438,12 @@ window.__ModuleLoader__.load({
         // 新会话只打默认标签「一直跑」，不再跟随当前筛选追加别的标签（2026-12-09 用户口径）。
         // 智能排序：置顶块和普通段用同一套规则（文件顶部内联的排序模块）。默认关。
         const tidy = source(false);
+        // 文件夹优先：侧栏按文件夹（工作区）分组时，文件夹行和会话走同一套状态、筛选、排序。默认开（用户 2026-12-17：「一切都以文件夹为主」「把会话和文件夹用同样的逻辑来管理」）。
+        const folder = source(true);
+        // 每个文件夹的统计（工作区 id → { total, running, waiting, held, shown, attention }），适配层算好放进来，扫 DOM 画到文件夹行上。
+        const folders = source({});
+        // 这一页里用户手动点开 / 点收过的文件夹，和「是自己自动展开的」那些：自动展开只收自己展开的，不碰用户动过的。
+        const userToggled = new Set(), autoOpened = new Set();
         const updateUI = patch => {
           const previous = ui.getSnapshot();
           if (Object.keys(patch).some(key => previous[key] !== patch[key])) ui.set({ ...previous, ...patch });
@@ -396,6 +496,22 @@ window.__ModuleLoader__.load({
           if (tidy.getSnapshot() === value) return;
           tidy.set(value);
           try { window.localStorage.setItem(NS + ':tidy', value ? '1' : '0'); } catch { /* private browsing */ }
+        }
+        function readFolder() {
+          try { return window.localStorage.getItem(NS + ':folder') !== '0'; } catch { return true; }
+        }
+        function setFolder(value) {
+          if (folder.getSnapshot() === value) return;
+          folder.set(value);
+          try { window.localStorage.setItem(NS + ':folder', value ? '1' : '0'); } catch { /* private browsing */ }
+        }
+        /** 第一次启用文件夹优先时，把官方的分组方式从单列表切到按工作区；只切这一次，记在 localStorage 里。 */
+        function folderMigrated() {
+          try {
+            if (window.localStorage.getItem(NS + ':folder.migrated') === '1') return true;
+            window.localStorage.setItem(NS + ':folder.migrated', '1');
+          } catch { /* 存不了就每次启动只切这一次 */ }
+          return false;
         }
         /**
          * 宿主的「排序方式」菜单是写死的两项（手动 / 最近更新），没有插槽。
@@ -482,6 +598,7 @@ window.__ModuleLoader__.load({
         // 旧的「自动跟随」开关值清掉，免得残留影响判断。
         try { window.localStorage.removeItem(NS + ':follow.v2'); } catch { /* private browsing */ }
         tidy.set(readTidy());
+        folder.set(readFolder());
         try {
           const saved = readSaved();
           if (Array.isArray(saved?.ids) && saved.ids.every(id => typeof id === 'string') && ['any', 'all'].includes(saved.mode)) filter.set({ ids: saved.ids, mode: saved.mode, untagged: saved.untagged === true });
@@ -607,7 +724,7 @@ window.__ModuleLoader__.load({
           } catch (error) { ctx.contextMenus.notify(`无法打开会话：${error.message || error}`, false); }
         }
         function Settings({ close }) {
-          const state = useSource(data), status = useSource(ui);
+          const state = useSource(data), status = useSource(ui), folderOn = useSource(folder);
           React.useEffect(() => () => updateUI({ expanded: [] }), []);
           const appearance = state.appearance === 'marks' ? 'marks' : 'tint';
           const catalog = useSource(sessions);
@@ -628,6 +745,10 @@ window.__ModuleLoader__.load({
               h('p', { className: 'yxsl-muted' }, appearance === 'marks'
                 ? '只显示标签符号，不改变标题颜色。'
                 : '标题使用第一个启用颜色的标签。关闭颜色的标签仍可筛选和打标。')),
+            h('div', { className: 'yxsl-field' },
+              h('label', { className: 'yxsl-fieldhead' }, h('span', { className: 'yxsl-label' }, '文件夹优先'),
+                h('input', { type: 'checkbox', checked: folderOn, onChange: event => setFolder(event.target.checked) })),
+              h('p', { className: 'yxsl-muted' }, '侧栏按文件夹（工作区）分组时生效。文件夹行显示在跑、等你处理的数量；文件夹和会话走同一条排序阶梯（置顶 → 久没动的 → 在跑的 → 雪藏的 → 空的）；点标签页签时，没有命中会话的文件夹不显示；里面有会话在跑或等你处理的文件夹自动展开，停下来后收回去，你手动开合过的不动。')),
             h('div', { className: 'yxsl-field' },
               h('div', { className: 'yxsl-fieldhead' }, h('span', { className: 'yxsl-label' }, '新会话默认标签')),
               h('p', { className: 'yxsl-muted' }, '新会话只自动打「' + DEFAULT_TAG + '」，不再跟随当前筛选追加别的标签。不用了在会话上右键取消。')),
@@ -1084,10 +1205,29 @@ window.__ModuleLoader__.load({
                   // 还会改写置顶记录。做法是把传给官方组件的 workspaces 快照换一份，只动 pinnedSessionIds 的顺序。
                   const desiredPins = rankPinned({ items: catalog.items, pinned: rawWorkspaces?.pinnedSessionIds || catalog.pinned || [], waiting, snoozes: state.snoozes, running, now: ran });
                   const pinsKey = JSON.stringify(desiredPins);
+                  // ── 文件夹优先 ──────────────────────────────────────────────────────────
+                  // 文件夹（工作区）行和会话行走同一套逻辑。官方「分组方式」是单列表时没有文件夹行，整套逻辑不生效。
+                  const folderOn = useSource(folder);
+                  const curView = view ? (() => { try { return view.getSnapshot(); } catch { return null; } })() : null;
+                  const grouped = !!curView && typeof curView.groupBy === 'string' && curView.groupBy !== 'flat';
+                  // 文件夹的顺序：和会话同一条阶梯（rankFolders）。每次现算，只有顺序真变了才换传给官方组件的那份快照——
+                  // 官方按 items 的顺序画分组，这里只换数组顺序，不请宿主改工作区顺序。
+                  const folderRank = folderOn && grouped && Array.isArray(rawWorkspaces?.items) && rawWorkspaces.items.length > 1
+                    ? rankFolders({ items: catalog.items, byWorkspace: workspaceOf, order: rawWorkspaces.items.map(item => item.workspaceId), pinned, waiting, snoozes: state.snoozes, running, now: ran })
+                    : null;
+                  const folderKey = folderRank ? JSON.stringify(folderRank.order) : '';
                   const rankedWorkspaces = React.useMemo(() => {
-                    if (!tidyOn || !rawWorkspaces || JSON.stringify(rawWorkspaces.pinnedSessionIds) === pinsKey) return rawWorkspaces;
-                    return { ...rawWorkspaces, pinnedSessionIds: desiredPins };
-                  }, [rawWorkspaces, tidyOn, pinsKey]);
+                    if (!rawWorkspaces) return rawWorkspaces;
+                    let items = rawWorkspaces.items;
+                    if (folderKey && Array.isArray(items)) {
+                      const at = new Map(JSON.parse(folderKey).map((id, index) => [id, index]));
+                      const sorted = [...items].sort((left, right) => (at.get(left.workspaceId) ?? 0) - (at.get(right.workspaceId) ?? 0));
+                      if (sorted.some((item, index) => item !== items[index])) items = sorted;
+                    }
+                    const pinsSame = !tidyOn || JSON.stringify(rawWorkspaces.pinnedSessionIds) === pinsKey;
+                    if (pinsSame && items === rawWorkspaces.items) return rawWorkspaces;
+                    return { ...rawWorkspaces, items, ...(pinsSame ? {} : { pinnedSessionIds: desiredPins }) };
+                  }, [rawWorkspaces, tidyOn, pinsKey, folderKey]);
                   const prevSort = React.useRef(null);
                   const prevAccount = React.useRef(null);
                   const lastOrderBy = React.useRef(null);
@@ -1151,9 +1291,75 @@ window.__ModuleLoader__.load({
                   // 同样是个纯函数：官方组件按选择器从换好的快照里取值。
                   const useRankedWorkspaces = React.useCallback((selector = value => value) =>
                     selector(rankedWorkspaces), [rankedWorkspaces]);
+                  // ── 文件夹优先：每个文件夹里有多少可见会话、几个在跑、几个等用户处理 ──────────────
+                  // 「等用户处理」看官方状态表（审批 / 计划待审 / 提问），和会话行上的橙点是同一个来源。
+                  const statuses = typeof props.useSessionStatus === 'function' ? props.useSessionStatus(value => value) : null;
+                  const pendingKey = statuses && typeof statuses[Symbol.iterator] === 'function' ? [...statuses].filter(([, status]) => status?.pendingInteraction).map(([id]) => id).sort().join('|') : '';
+                  const pending = React.useMemo(() => new Set(pendingKey ? pendingKey.split('|') : []), [pendingKey]);
+                  const activeKey = JSON.stringify(active);
+                  const folderStats = React.useMemo(() => {
+                    if (!folderOn || !grouped) return {};
+                    const held = activeSnoozes(state.snoozes), stats = {};
+                    for (const item of catalog.items) {
+                      const key = workspaceOf[item.sessionId];
+                      if (typeof key !== 'string' || key === '') continue;
+                      const entry = stats[key] || (stats[key] = { total: 0, running: 0, waiting: 0, held: 0, shown: 0, attention: false });
+                      entry.total++;
+                      if (running.has(item.sessionId)) entry.running++;
+                      if (pending.has(item.sessionId)) entry.waiting++;
+                      if (held.has(item.sessionId)) entry.held++;
+                      if (matches(state, item.sessionId, active)) entry.shown++;
+                    }
+                    for (const entry of Object.values(stats)) entry.attention = entry.running > 0 || entry.waiting > 0;
+                    return stats;
+                  }, [folderOn, grouped, catalog.items, workspaceOf, runningKey, pendingKey, activeKey, state.tags, state.assignments, state.snoozes]);
+                  React.useEffect(() => { folders.set(folderStats); }, [folderStats]);
+                  // 点了标签页签（或悬停预览）时，自己和后代里都没有命中会话的文件夹不显示。
+                  const hiddenKey = React.useMemo(() => {
+                    if (!folderOn || !grouped || !filterActive(active) || !Array.isArray(rawWorkspaces?.items)) return '';
+                    const ids = rawWorkspaces.items.map(item => item.workspaceId);
+                    const shown = new Set(ids.filter(id => folderStats[id]?.shown));
+                    // 当前打开的那个空白「新会话」所在的文件夹照常显示：官方筛选时只保留它这一条空白会话，别的空白会话本来就不画，
+                    // 所以不能拿「筛选后名单里所有空白会话」当理由（30 多个工作区各躺着一个老空白会话，那样等于一个都藏不掉；2026-12-17 端到端抓到）。
+                    const current = Object.values(rawSnapshot?.byId || {}).find(row => (row.retainedBy?.mainView ?? 0) > 0)?.id;
+                    if (current && rawSnapshot.byId[current]?.blank && workspaceOf[current]) shown.add(workspaceOf[current]);
+                    const parents = curView.groupBy === 'workspace-tree' ? folderParents(rawWorkspaces.items) : {};
+                    return JSON.stringify(hiddenFoldersOf(ids, shown, parents));
+                  }, [folderOn, grouped, activeKey, rawWorkspaces, folderStats, rawSnapshot, workspaceOf, curView]);
+                  // 自动展开：里面有会话在跑或等用户处理的文件夹自己展开；都不需要注意了，把「自己展开的」收回去。
+                  // 用户手动点开 / 点收过的不碰（扫 DOM 那边的点击监听记在 userToggled 里）。
+                  React.useEffect(() => {
+                    if (!folderOn || !view) return;
+                    let cur; try { cur = view.getSnapshot(); } catch { return; }
+                    if (!cur || typeof cur.groupBy === 'undefined') return;
+                    let next = null;
+                    // 第一次用文件夹优先：把官方「分组方式」从单列表换成按工作区。只看插件启动后第一次读到的视图，
+                    // 并且记下「迁过了」——之后用户自己选回单列表就尊重，不再替他改。
+                    const first = !folderMigrated();
+                    if (first && cur.groupBy === 'flat') next = { ...cur, groupBy: 'workspace' };
+                    if (cur.groupExpansion && typeof cur.groupExpansion === 'object') {
+                      const expansion = { ...(next || cur).groupExpansion };
+                      let changed = !!next;
+                      for (const [key, entry] of Object.entries(folderStats)) {
+                        if (entry.attention) {
+                          if (expansion[key] !== true && !userToggled.has(key)) { expansion[key] = true; autoOpened.add(key); changed = true; }
+                        } else {
+                          userToggled.delete(key);
+                          if (autoOpened.delete(key) && expansion[key] === true) { expansion[key] = false; changed = true; }
+                        }
+                      }
+                      if (changed) next = { ...(next || cur), groupExpansion: expansion };
+                    }
+                    if (next) view.store.set(next);
+                  }, [folderOn, view, folderStats, curView]);
                   // The native browser persists reconciled manual orders. Never save
                   // a filtered subset as the user's complete order or allow partial drag sorting.
-                  const actions = React.useMemo(() => protectOrder(props.actions, active), [props.actions, active]);
+                  const actions = React.useMemo(() => {
+                    const base = protectOrder(props.actions, active);
+                    // 文件夹按状态自动排的时候，拖动文件夹不会改变显示顺序：不发给宿主，直接说明原因。
+                    if (!folderOn || !grouped || typeof base?.insertWorkspaceBefore !== 'function') return base;
+                    return { ...base, insertWorkspaceBefore: async () => { ctx.contextMenus.notify('文件夹按状态自动排序（设置 → 会话标签 → 文件夹优先）；要手动拖动，先把它关掉', false); } };
+                  }, [props.actions, active, folderOn, grouped]);
                   const searchSessions = React.useCallback(async (...args) =>
                     filterSearch(await props.searchSessions(...args), state, active), [props.searchSessions, state, active]);
                   React.useEffect(() => { updateUI({ adapter: typeof props.useSessions === 'function' }); }, [props.useSessions]);
@@ -1162,9 +1368,10 @@ window.__ModuleLoader__.load({
                     ...(typeof props.useWorkspaces === 'function' ? { useWorkspaces: useRankedWorkspaces } : {}) });
                   // Sidebar collapsed to rail (icon-only) or no width info: never restructure it.
                   if (props.wide === false) return tree;
+                  const hide = folderHideRule(hiddenKey ? JSON.parse(hiddenKey) : []);
                   return h('div', { className: 'yxsl-shell' },
                     h(RailBoundary, {}, h(TagRail, { live: rawSnapshot?.byId, useSessionStatus: props.useSessionStatus })),
-                    h('div', { className: 'yxsl-shellbody' }, tree));
+                    h('div', { className: 'yxsl-shellbody' }, hide && h('style', { 'data-yxsl-folder-hide': '1' }, hide), tree));
                 }
                 saved.set(entry, { Original, Browser });
                 entry.component = Browser;
@@ -1220,6 +1427,14 @@ window.__ModuleLoader__.load({
               }
             }
             for (const row of touched.keys()) if (!row.isConnected) touched.delete(row);
+            // 文件夹行上的状态（官方没有给文件夹行的插槽，只能像标题着色一样扫 DOM 写属性，样式在 css 里）。
+            const folderOn = folder.getSnapshot(), folderStats = folders.getSnapshot();
+            for (const row of document.querySelectorAll('[data-row-key^="workspace:"]')) {
+              const summary = folderSummary(folderOn ? folderStats[row.getAttribute('data-row-key').slice(10)] : null);
+              if (!summary.text) { row.removeAttribute('data-yxsl-fold'); row.removeAttribute('data-yxsl-foldstate'); continue; }
+              if (row.getAttribute('data-yxsl-fold') !== summary.text) row.setAttribute('data-yxsl-fold', summary.text);
+              if (row.getAttribute('data-yxsl-foldstate') !== summary.state) row.setAttribute('data-yxsl-foldstate', summary.state);
+            }
             // No public view-options slot in 0.2.2-rc.1. Identify only the native
             // archived-filter menu by its complete three-option semantic signature.
             // No CSS hashes, translated heading guesses, or React fiber traversal.
@@ -1238,6 +1453,16 @@ window.__ModuleLoader__.load({
           const observer = new MutationObserver(schedule);
           observer.observe(document.body, { childList: true, subtree: true });
           const stopData = data.subscribe(schedule), stopFilter = filter.subscribe(schedule), stopHover = hover.subscribe(schedule);
+          const stopFolders = folders.subscribe(schedule), stopFolder = folder.subscribe(schedule);
+          // 用户点了文件夹行：记下是手动点收（原来是展开的）还是手动点开。自动展开据此不去碰用户动过的文件夹。
+          const onFolderClick = event => {
+            const row = event.target?.closest?.('[data-row-key^="workspace:"]');
+            if (!row) return;
+            const key = row.getAttribute('data-row-key').slice(10);
+            autoOpened.delete(key);
+            if (row.getAttribute('aria-expanded') === 'true') userToggled.add(key); else userToggled.delete(key);
+          };
+          document.addEventListener('click', onFolderClick, true);
           scan();
           // 窗口在后台时不再每 5 秒白跑一次；回到前台立刻补一次，状态不会陈旧。
           let lastAt = 0;
@@ -1254,7 +1479,8 @@ window.__ModuleLoader__.load({
           const unmountSmartSort = mountSmartSortMenuItem({ updated: '最近更新', manual: '手动', smart: '智能排序' });
           wake(true); timer = setInterval(() => wake(false), 5000);
           return () => {
-            alive = false; ++requestSerial; clearInterval(timer); observer.disconnect(); stopData(); stopFilter(); stopHover(); unmountSmartSort();
+            alive = false; ++requestSerial; clearInterval(timer); observer.disconnect(); stopData(); stopFilter(); stopHover(); stopFolders(); stopFolder(); unmountSmartSort();
+            document.removeEventListener('click', onFolderClick, true);
             window.removeEventListener('focus', onFocus); document.removeEventListener('visibilitychange', onShow);
             style.remove();
             for (const title of touched.values()) clearColor(title);
