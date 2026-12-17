@@ -578,3 +578,101 @@ test('文件夹行上的标签：标题按主标签着色、后面画色点（�
   }
   assert.equal(rows['w-pin'].getAttribute('data-yxsl-foldpin'), null);
 });
+
+// ── 状态入口（1.5.0）：等我 / 在跑 / 无任务 ─────────────────────────────────────────────
+const railItems = (app, tree) => app.find(tree, node => String(node?.className || '').split(' ').includes('yxsl-railitem'));
+const seenIds = app => [...app.props().useSessions(value => value.ids)].join(',');
+const pressed = (app, tree, title) => app.rail(tree, title).props['aria-pressed'];
+
+test('状态入口排在「全部」后面：点一下只剩那种会话所在的文件夹，再点取消；和标签互斥；不记进本地存储', async () => {
+  const storage = new Map();
+  // 统计只数宿主给的 visible（绑定工作区 + 未归档 + 有标题），所以要带上
+  const app = await boot({ storage, catalog: VISIBLE });
+  app.live.byId['s-run'].running = true;
+  app.statuses.set('s-idle', { pendingInteraction: { kind: 'question' } });
+  let tree = app.draw();
+  assert.equal(railItems(app, tree).map(node => node.props.title).join(','), '全部,等我,在跑,无任务,未打标,维护');
+  assert.equal(app.rail(tree, '等我').props['aria-label'], '等我，1 个会话等你处理');
+  assert.equal(app.rail(tree, '在跑').props['aria-label'], '在跑，1 个会话正在运行');
+  assert.equal(app.rail(tree, '无任务').props['aria-label'], '无任务，1 个文件夹没有会话', 'w-empty 没有可见会话');
+  for (const title of ['等我', '在跑', '无任务']) {
+    assert.equal(app.find(app.rail(tree, title), node => node.className === 'yxsl-activity').length, 0, title + ' 没有进度条');
+    assert.equal(app.find(app.rail(tree, title), node => ['yxsl-running-ring', 'yxsl-waiting-mark'].includes(node.className)).length, 0, title + ' 不叠转圈和角标');
+  }
+  // 等我：只剩等用户处理的 s-idle，别的文件夹都藏起来
+  app.rail(tree, '等我').props.onClick();
+  tree = app.draw();
+  assert.equal(seenIds(app), 's-idle');
+  const waiting = app.hideRule(tree) ?? '';
+  for (const id of ['w-pin', 'w-run', 'w-hold', 'w-empty']) assert.ok(waiting.includes(`[data-row-key="workspace:${id}"]`), '应藏起 ' + id);
+  assert.ok(!waiting.includes('workspace:w-idle'), '有命中会话的文件夹留着');
+  assert.equal(pressed(app, tree, '等我'), true);
+  assert.equal(pressed(app, tree, '全部'), false, '状态视图生效时「全部」不算选中');
+  assert.equal(pressed(app, tree, '维护'), false);
+  // 状态视图是临时看一眼的：不写进本地存储
+  assert.equal(Object.hasOwn(JSON.parse(storage.get(NS + ':filter')), 'status'), false);
+  // 点一个标签就离开状态视图
+  app.rail(tree, '维护').props.onClick();
+  tree = app.draw();
+  assert.equal(seenIds(app), 's-run');
+  assert.equal(pressed(app, tree, '等我'), false);
+  // 在跑：回合在飞的 s-run；刚停不到 3 秒的也算
+  app.live.byId['s-idle'].running = true;
+  app.draw();
+  app.live.byId['s-idle'].running = false;
+  app.rail(tree, '在跑').props.onClick();
+  tree = app.draw();
+  assert.equal(seenIds(app), 's-idle,s-run', '顺序照官方快照，不在这里重排');
+  assert.ok(!(app.hideRule(tree) ?? '').includes('workspace:w-idle'), '3 秒余量内它所在的文件夹留着');
+  app.advance(3100);
+  tree = app.draw();
+  assert.equal(seenIds(app), 's-run', '余量过了就不再算在跑');
+  // 再点一下「在跑」：取消，回到全部
+  app.rail(tree, '在跑').props.onClick();
+  tree = app.draw();
+  assert.equal(seenIds(app), 's-pin,s-idle,s-run,s-hold');
+  assert.equal(app.hideRule(tree), null, '回到全部后一条规则都不留');
+  // 无任务：只留没有可见会话的文件夹，会话一条都不留
+  app.rail(tree, '无任务').props.onClick();
+  tree = app.draw();
+  assert.equal(seenIds(app), '');
+  const empty = app.hideRule(tree) ?? '';
+  for (const id of ['w-pin', 'w-idle', 'w-run', 'w-hold']) assert.ok(empty.includes(`[data-row-key="workspace:${id}"]`), '应藏起 ' + id);
+  assert.ok(!empty.includes('workspace:w-empty'), '没有会话的文件夹留着');
+  assert.equal(pressed(app, tree, '无任务'), true);
+  // 本地存储里记的还是标签筛选（这里是没有筛选），下次启动不会一头扎进空列表
+  app.rail(tree, '全部').props.onClick();
+  tree = app.draw();
+  assert.equal(seenIds(app), 's-pin,s-idle,s-run,s-hold', '回到全部');
+  assert.equal(app.hideRule(tree), null);
+});
+
+test('状态视图里的空白会话：当前打开的那条空白「新会话」和它所在的文件夹照常留着', async () => {
+  const catalog = { ...CATALOG, workspaceOf: { ...CATALOG.workspaceOf, 's-blank-cur': 'w-hold' } };
+  const app = await boot({ catalog, live: [{ id: 's-blank-cur', sessionId: 's-blank-cur', blank: true, retainedBy: { mainView: 1 } }] });
+  let tree = app.draw();
+  for (const title of ['等我', '在跑', '无任务']) {
+    app.rail(tree, title).props.onClick();
+    tree = app.draw();
+    assert.equal(seenIds(app), 's-blank-cur', title + '：会话只剩当前这条空白新会话');
+    const rule = app.hideRule(tree) ?? '';
+    assert.ok(!rule.includes('workspace:w-hold'), title + '：它所在的文件夹留着');
+    for (const id of ['w-pin', 'w-idle', 'w-run']) assert.ok(rule.includes(`[data-row-key="workspace:${id}"]`), title + '：应藏起 ' + id);
+  }
+});
+
+test('「无任务」只对文件夹有意义：单列表视图里不出这个入口，切到单列表后它也不再筛会话；等我 / 在跑照常', async () => {
+  const app = await boot();
+  app.statuses.set('s-idle', { pendingInteraction: { kind: 'approval' } });
+  let tree = app.draw();
+  app.rail(tree, '无任务').props.onClick();
+  app.setView({ ...GROUPED, groupBy: 'flat' });
+  tree = app.draw();
+  assert.equal(railItems(app, tree).map(node => node.props.title).join(','), '全部,等我,在跑,未打标,维护');
+  assert.equal(seenIds(app), 's-pin,s-idle,s-run,s-hold', '单列表里不按「无任务」筛会话');
+  app.rail(tree, '等我').props.onClick();
+  tree = app.draw();
+  assert.equal(seenIds(app), 's-idle');
+});
+
+// 设置里「按标签筛选」那一栏只在菜单打开时经 portal 画出来（假环境里 portal 是空的），它和状态视图互斥的两处改动只有代码审查。

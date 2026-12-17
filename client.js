@@ -40,13 +40,29 @@ window.__ModuleLoader__.load({
       if (!filter.ids.length) return true;
       return filter.mode === 'all' ? filter.ids.every(tag => ids.includes(tag)) : filter.ids.some(tag => ids.includes(tag));
     }
-    function filterSnapshot(snapshot, state, filter, workspaceOf) {
-      if (!filter.untagged && !filter.ids.length) return snapshot;
+    // 状态视图（左侧栏的「等我」「在跑」「无任务」三个入口）：和标签筛选互斥，filter.status 有值就是它在生效。
+    const STATUSES = ['waiting', 'running', 'empty'];
+    const statusOf = filter => (STATUSES.includes(filter?.status) ? filter.status : '');
+    // 一个会话在当前筛选下留不留（纯函数）。状态视图只看会话自己的实时状态：
+    //   等我 = 官方状态表里等用户处理的（审批 / 计划待审 / 提问），和会话行上的橙点是同一个来源；
+    //   在跑 = 回合在飞（含 3 秒余量，见 runningIds）；
+    //   无任务不看会话，一条都不留——只留没有可见会话的文件夹（见 hiddenKey），空白的新会话由 filterSnapshot 另留。
+    function sessionMatches(state, id, filter, workspaceId, live = {}) {
+      const status = statusOf(filter);
+      if (status === 'waiting') return live.pending?.has(id) === true;
+      if (status === 'running') return live.running?.has(id) === true;
+      if (status === 'empty') return false;
+      return matches(state, id, filter, workspaceId);
+    }
+    function filterSnapshot(snapshot, state, filter, workspaceOf, live = {}) {
+      if (!filterActive(filter)) return snapshot;
+      // 「无任务」只对文件夹有意义：单列表视图里没有文件夹行，当作没筛选
+      if (statusOf(filter) === 'empty' && !live.grouped) return snapshot;
       if (!Array.isArray(snapshot?.ids) || !snapshot.byId) return snapshot;
-      const ids = snapshot.ids.filter(id => snapshot.byId[id]?.blank || matches(state, id, filter, workspaceOf?.[id]));
+      const ids = snapshot.ids.filter(id => snapshot.byId[id]?.blank || sessionMatches(state, id, filter, workspaceOf?.[id], live));
       return { ...snapshot, ids, byId: Object.fromEntries(ids.map(id => [id, snapshot.byId[id]])) };
     }
-    const filterActive = f => f.untagged || f.ids.length > 0;
+    const filterActive = f => f.untagged || f.ids.length > 0 || !!statusOf(f);
     // 按会话 ID 选同色系变体：筛选、重排、重新加载都不换色。
     const rowTints = [['-20', '.83'], ['-7', '.65'], ['8', '.96'], ['20', '.76']];
     function rowTint(id) {
@@ -56,7 +72,7 @@ window.__ModuleLoader__.load({
     }
     const titleTag = (tags, selectedId) => tags.find(tag => tag.id === selectedId && showColor(tag)) || tags.find(showColor);
     // 新会话自动跟随当前标签：只有单标签筛选才有唯一目标；多选 / 未打标 / 全部不跟。
-    const followTarget = filter => (!filter.untagged && filter.ids.length === 1) ? filter.ids[0] : null;
+    const followTarget = filter => (!filter.untagged && !statusOf(filter) && filter.ids.length === 1) ? filter.ids[0] : null;
     // 新会话默认带的标签，按名字找，库里没有这个标签就不打。
     // 用户 2026-12-06：「我所有的新的东西，默认给一个一直跑标签……这样子我就可以方便取消。」
     const DEFAULT_TAG = '一直跑';
@@ -445,8 +461,8 @@ window.__ModuleLoader__.load({
         };
       }).sort((a, b) => Number(a.state !== 'active') - Number(b.state !== 'active') || b.updatedAt - a.updatedAt || a.title.localeCompare(b.title, 'zh'));
     }
-    function filterSearch(result, state, f, workspaceOf) {
-      return !filterActive(f) ? result : { ...result, items: result.items.filter(item => matches(state, item.sessionId, f, workspaceOf?.[item.sessionId])) };
+    function filterSearch(result, state, f, workspaceOf, live = {}) {
+      return !filterActive(f) ? result : { ...result, items: result.items.filter(item => sessionMatches(state, item.sessionId, f, workspaceOf?.[item.sessionId], live)) };
     }
     function TagIcon({ size = 16, color = 'currentColor', filled = false }) {
       return h('svg', { width: size, height: size, viewBox: '0 0 24 24', fill: filled ? color : 'none', stroke: color,
@@ -544,7 +560,7 @@ window.__ModuleLoader__.load({
 `;
     return {
       // Exposed pure helpers permit regression tests without a browser or private APIs.
-      matches, filterSnapshot, protectOrder, filterSearch, sessionRows, followTarget, newSessions, autoTagPlan, DEFAULT_TAG, autoTags, rankSessions, rankPinned, runningIds, RUNNING_GRACE_MS, activeSnoozes, nextUnlock, unlockParts, unlockLabel, countable,
+      matches, sessionMatches, statusOf, filterActive, filterSnapshot, protectOrder, filterSearch, sessionRows, followTarget, newSessions, autoTagPlan, DEFAULT_TAG, autoTags, rankSessions, rankPinned, runningIds, RUNNING_GRACE_MS, activeSnoozes, nextUnlock, unlockParts, unlockLabel, countable,
       sessionBand, rankFolders, folderSummary, folderHideRule, folderParents, hiddenFoldersOf,
       folderState, folderHeldUntil, folderManualTags, withFolderSnoozes, effectiveSnoozes, folderTagIds, sessionTagIds, tagsOf, foldersSupported,
       inject: ['slots', 'contextMenus', 'uiWorkspace'],
@@ -609,7 +625,9 @@ window.__ModuleLoader__.load({
 
         function setFilter(next) {
           filter.set(next);
-          try { window.localStorage.setItem(NS + ':filter', JSON.stringify(next)); } catch { /* private browsing */ }
+          // 状态视图（等我 / 在跑 / 无任务）是临时看一眼的：不记进本地存储，免得下次启动时列表看着是空的
+          const { status, ...kept } = next;
+          try { window.localStorage.setItem(NS + ':filter', JSON.stringify(kept)); } catch { /* private browsing */ }
         }
         function readTidy() {
           try { return window.localStorage.getItem(NS + ':tidy') === '1'; } catch { return false; }
@@ -846,9 +864,10 @@ window.__ModuleLoader__.load({
             h('div', { className: 'yxsl-filterlabel' }, '按标签筛选'),
             !status.adapter && h('p', { className: 'yxsl-error' }, '当前侧栏版本无法安全筛选；未隐藏任何会话。'),
             h('div', { className: 'yxsl-filterlist' },
-              item('全部标签', !f.ids.length && !f.untagged, () => setFilter({ ids: [], mode: f.mode, untagged: false })),
+              item('全部标签', !f.ids.length && !f.untagged && !statusOf(f), () => setFilter({ ids: [], mode: f.mode, untagged: false })),
               item('未打标签', f.untagged, () => setFilter({ ids: [], mode: f.mode, untagged: !f.untagged })),
-              ...state.tags.map(tag => item(tag.name, f.ids.includes(tag.id), () => setFilter({ ...f, untagged: false,
+              // 选标签就离开状态视图（两者互斥）
+              ...state.tags.map(tag => item(tag.name, f.ids.includes(tag.id), () => setFilter({ ...f, untagged: false, status: null,
                 ids: f.ids.includes(tag.id) ? f.ids.filter(id => id !== tag.id) : [...f.ids, tag.id] }), tag))),
             f.ids.length > 1 && h('label', { className: 'yxsl-row yxsl-muted', style: { marginTop: 8 } }, '多标签匹配',
               h('select', { value: f.mode, onChange: event => setFilter({ ...f, mode: event.target.value }) },
@@ -1210,19 +1229,33 @@ window.__ModuleLoader__.load({
                 // 收起时只有彩色圆点（46px），鼠标移上去展开成 172px 显示名字。
                 // 贴左边缘的一列图标 + 悬停弹出的名字浮层：
                 // 鼠标划到哪个名字，会话列表就临时切到那个标签；点一下才定下来。
-                function TagRail({ live, useSessionStatus }) {
+                // 左侧栏的三个状态入口。「等我」和会话行上等用户处理的角标是同一个记号（两竖）；「在跑」是转圈的那一环；
+                // 「无任务」是一个虚线空圈。颜色和文件夹行上的状态文字一致。「无任务」只对文件夹有意义，按工作区分组时才出现。
+                const statusGlyph = path => h('svg', { width: 14, height: 14, viewBox: '0 0 14 14', fill: 'none', stroke: 'currentColor', strokeWidth: 1.6, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true }, path);
+                const STATUS_ENTRIES = [
+                  { key: '__waiting', name: '等我', status: 'waiting', tint: 'light-dark(#9A5B00,#FBBF56)', glyph: statusGlyph(h('path', { d: 'M5 3.6v6.8M9 3.6v6.8' })) },
+                  { key: '__running', name: '在跑', status: 'running', tint: 'light-dark(#087C80,#54D8D1)', glyph: statusGlyph(h('circle', { cx: 7, cy: 7, r: 4.7, strokeDasharray: '9 21' })) },
+                  { key: '__empty', name: '无任务', status: 'empty', tint: 'var(--dsw-alias-label-tertiary,#888)', glyph: statusGlyph(h('circle', { cx: 7, cy: 7, r: 4.7, strokeDasharray: '1.4 3.2' })), groupedOnly: true },
+                ];
+                const STATUS_KEYS = Object.fromEntries(STATUS_ENTRIES.map(entry => [entry.key, entry.status]));
+                const STATUS_SUMMARY = { waiting: ' 个会话等你处理', running: ' 个会话正在运行', empty: ' 个文件夹没有会话' };
+                function TagRail({ live, useSessionStatus, running: runningSet, folderIds, grouped }) {
                   const state = useSource(data), f = useSource(filter), catalog = useSource(sessions);
                   const workspaceOf = catalog.workspaceOf || {};
                   // 统计用有效的那一份：文件夹雪藏 = 里面的会话都雪藏，文件夹手动打的标签 = 里面的会话都带上
                   const snoozes = withFolderSnoozes(state.snoozes, state.folders, workspaceOf);
                   const statuses = typeof useSessionStatus === 'function' ? useSessionStatus(value => value) : null;
-                  const allOn = !f.untagged && f.ids.length === 0;
-                  const oneOn = id => !f.untagged && f.ids.length === 1 && f.ids[0] === id;
+                  // 状态视图和标签筛选互斥：有状态视图在生效时，哪个标签都不算选中
+                  const view = statusOf(f);
+                  const allOn = !f.untagged && f.ids.length === 0 && !view;
+                  const oneOn = id => !f.untagged && !view && f.ids.length === 1 && f.ids[0] === id;
                   const previewOf = key => key === '__all'
                     ? { ids: [], mode: 'any', untagged: false }
                     : key === '__untagged'
                       ? { ids: [], mode: 'any', untagged: true }
-                      : { ids: [key], mode: 'any', untagged: false };
+                      : STATUS_KEYS[key]
+                        ? { ids: [], mode: 'any', untagged: false, status: STATUS_KEYS[key] }
+                        : { ids: [key], mode: 'any', untagged: false };
                   // 只用宿主按口径算出来的 visible 集合：绑定工作区 + 未归档 + 非子智能体 + 有标题。
                   const visible = React.useMemo(() => new Set(catalog.visible || []), [catalog.visible]);
                   // 被雪藏（定时／永久）的会话照常显示在列表里，但不进统计：
@@ -1238,15 +1271,21 @@ window.__ModuleLoader__.load({
                     };
                     for (const id of countable(visible, snoozes)) {
                       const status = statuses?.get(id);
-                      const running = (status?.running ?? live?.[id]?.running) === true;
+                      // 「在跑」带上 3 秒余量，和排序、状态视图用的是同一个集合
+                      const running = runningSet?.has(id) ?? ((status?.running ?? live?.[id]?.running) === true);
                       const waiting = !!status?.pendingInteraction;
                       add('__all', running, waiting);
+                      if (waiting) add('__waiting', false, true);
+                      if (running) add('__running', true, false);
                       const tags = tagsOf(state, id, workspaceOf[id]);
                       if (!tags.length) add('__untagged', running, waiting);
                       else for (const tag of new Set(tags)) add(tag, running, waiting);
                     }
+                    // 「无任务」：侧栏里的文件夹（官方的工作区列表）里，没有一个可见会话的那些。「未分组」那一行不是文件夹，不算
+                    const withSessions = new Set((catalog.items || []).map(item => workspaceOf[item.sessionId]));
+                    map.set('__empty', { total: (folderIds || []).filter(id => id && !withSessions.has(id)).length, running: 0, waiting: 0 });
                     return map;
-                  }, [state.assignments, state.snoozes, state.folders, catalog.workspaceOf, visible, live, statuses]);
+                  }, [state.assignments, state.snoozes, state.folders, catalog.workspaceOf, catalog.items, visible, live, statuses, runningSet, folderIds]);
                   const activityFor = key => {
                     const { total = 0, running = 0 } = counts.get(key) || {};
                     const percent = total ? 100 * running / total : 0;
@@ -1262,6 +1301,7 @@ window.__ModuleLoader__.load({
                   };
                   const entries = [
                     { key: '__all', name: '全部', tint: 'var(--dsw-alias-label-primary,currentColor)', icon: '🗂', active: allOn },
+                    ...STATUS_ENTRIES.filter(entry => !entry.groupedOnly || grouped).map(entry => ({ ...entry, active: view === entry.status })),
                     { key: '__untagged', name: '未打标', tint: 'var(--dsw-alias-label-tertiary,#888)', icon: '○', activityColor: '#94A3B8', active: f.untagged === true },
                   ];
                   const sidebarTags = state.tags.filter(showInSidebar);
@@ -1275,18 +1315,22 @@ window.__ModuleLoader__.load({
                     entries.push({ key: tag.id, name: tag.name, tint: tagTone(tag), activityColor, shape, icon: tag.icon || '', plain, active: oneOn(tag.id) });
                   }
                   const accessibleName = entry => {
+                    if (entry.status) return entry.name + '，' + (counts.get(entry.key)?.total || 0) + STATUS_SUMMARY[entry.status];
                     const waiting = counts.get(entry.key)?.waiting || 0;
                     return entry.name + '，' + activityFor(entry.key).summary + (waiting ? '，等待你处理 ' + waiting + ' 条' : '');
                   };
                   const glyph = entry => {
-                    const { running = 0, waiting = 0 } = counts.get(entry.key) || {};
-                    return h('span', { className: 'yxsl-railglyph', 'aria-hidden': true, title: running || waiting ? accessibleName(entry) : undefined },
-                      entry.shape ? h(TagSymbol, { shape: entry.shape, size: 14, color: entry.activityColor }) : entry.icon
+                    const { total = 0, running = 0, waiting = 0 } = counts.get(entry.key) || {};
+                    // 状态入口自己就是那个记号，不再叠转圈和角标
+                    const busy = entry.status ? total > 0 : running > 0 || waiting > 0;
+                    return h('span', { className: 'yxsl-railglyph', 'aria-hidden': true, title: busy ? accessibleName(entry) : undefined },
+                      entry.glyph ? h('span', { className: 'yxsl-railicon', style: { color: entry.tint } }, entry.glyph)
+                        : entry.shape ? h(TagSymbol, { shape: entry.shape, size: 14, color: entry.activityColor }) : entry.icon
                         ? h('span', { className: 'yxsl-railicon', style: { color: entry.tint, filter: entry.plain ? 'grayscale(1)' : undefined } }, entry.icon)
                         : h('span', { className: 'yxsl-raildot', style: { '--tag': entry.tint } }),
-                      running > 0 && h('svg', { className: 'yxsl-running-ring', width: 16, height: 20, viewBox: '0 0 16 20' },
+                      !entry.status && running > 0 && h('svg', { className: 'yxsl-running-ring', width: 16, height: 20, viewBox: '0 0 16 20' },
                         h('circle', { cx: 8, cy: 10, r: 7, pathLength: 100, fill: 'none', stroke: 'currentColor', strokeWidth: 1.5, strokeDasharray: '34 66', strokeLinecap: 'round' })),
-                      waiting > 0 && h('svg', { className: 'yxsl-waiting-mark', width: 8, height: 8, viewBox: '0 0 8 8' },
+                      !entry.status && waiting > 0 && h('svg', { className: 'yxsl-waiting-mark', width: 8, height: 8, viewBox: '0 0 8 8' },
                         h('path', { d: 'M3 2v4m2-4v4', stroke: 'currentColor', strokeWidth: 1.1, strokeLinecap: 'round' })));
                   };
                   const commit = entry => {
@@ -1299,7 +1343,7 @@ window.__ModuleLoader__.load({
                     className: 'yxsl-railitem' + (entry.active ? ' is-on' : ''), style: { '--tag': entry.tint },
                     onMouseEnter: () => hover.set(previewOf(entry.key)),
                     onClick: () => { hover.set(null); commit(entry); },
-                  }, glyph(entry), activity(entry)));
+                  }, glyph(entry), entry.status ? null : activity(entry)));
                   const flyRows = entries.map(entry => h('button', {
                     key: 'f:' + entry.key, type: 'button', 'aria-label': accessibleName(entry), 'aria-pressed': entry.active,
                     className: 'yxsl-railflyitem' + (entry.active ? ' is-on' : ''), style: { '--tag': entry.tint },
@@ -1307,7 +1351,7 @@ window.__ModuleLoader__.load({
                     onClick: () => { hover.set(null); commit(entry); },
                   },
                   h('span', { className: 'yxsl-railflyname' }, entry.name),
-                  h('span', { className: 'yxsl-railcount', title: '未归档、有标题的会话数' }, String(counts.get(entry.key)?.total || 0))));
+                  h('span', { className: 'yxsl-railcount', title: entry.status === 'empty' ? '没有可见会话的文件夹数' : '未归档、有标题的会话数' }, String(counts.get(entry.key)?.total || 0))));
                   return h('nav', { className: 'yxsl yxsl-rail', 'aria-label': '标签页签', onMouseLeave: () => hover.set(null) },
                     h('div', { className: 'yxsl-railscroll' }, ...railRows),
                     h('div', { className: 'yxsl-railflyout', role: 'group', 'aria-label': '标签' }, ...flyRows));
@@ -1479,28 +1523,29 @@ window.__ModuleLoader__.load({
                     }, Math.max(0, at - Date.now() + 50));
                     return () => clearTimeout(timer);
                   }, [state.snoozes, state.folders, catalog.workspaceOf]);
+                  // 「等用户处理」看官方状态表（审批 / 计划待审 / 提问），和会话行上的橙点是同一个来源。
+                  const statuses = typeof props.useSessionStatus === 'function' ? props.useSessionStatus(value => value) : null;
+                  const pendingKey = statuses && typeof statuses[Symbol.iterator] === 'function' ? [...statuses].filter(([, status]) => status?.pendingInteraction).map(([id]) => id).sort().join('|') : '';
+                  const pending = React.useMemo(() => new Set(pendingKey ? pendingKey.split('|') : []), [pendingKey]);
                   // HOTFIX 2026-11-25: 旧实现把 useSessions + useMemo 塞进 useCallback，
                   // 宿主调用时等于 Hook 套 Hook；dsh 0.2.2-rc.5 上会拿到空快照，把原生列表清空。
                   // 现在改为：顶层只取一次原始快照（rawSnapshot），过滤结果用 useMemo 算好，
                   // 传下去的 useSessions 只是读这份结果的纯函数，内部不再调用任何 Hook。
                   const filteredSnapshot = React.useMemo(() => {
                     if (!rawSnapshot) return null;
-                    // 会话自己带这个标签、或所在文件夹手动带这个标签（整个文件夹的标签）的才留下
-                    const base = filterSnapshot(rawSnapshot, state, active, workspaceOf);
-                    if (archived.size === 0 || (!active.untagged && active.ids.length === 0)) return base;
+                    // 会话自己带这个标签、或所在文件夹手动带这个标签（整个文件夹的标签）的才留下；
+                    // 状态视图（等我 / 在跑 / 无任务）看会话的实时状态
+                    const base = filterSnapshot(rawSnapshot, state, active, workspaceOf, { running, pending, grouped: folderOn && grouped });
+                    if (archived.size === 0 || !filterActive(active)) return base;
                     const ids = base.ids.filter(id => !archived.has(id));
                     return ids.length === base.ids.length ? base : { ...base, ids };
-                  }, [rawSnapshot, state, active, archived, catalog.workspaceOf]);
+                  }, [rawSnapshot, state, active, archived, catalog.workspaceOf, runningKey, pendingKey, folderOn, grouped]);
                   const useFilteredSessions = React.useCallback((selector = value => value) =>
                     selector(filteredSnapshot || rawSnapshot), [filteredSnapshot, rawSnapshot]);
                   // 同样是个纯函数：官方组件按选择器从换好的快照里取值。
                   const useRankedWorkspaces = React.useCallback((selector = value => value) =>
                     selector(rankedWorkspaces), [rankedWorkspaces]);
                   // ── 文件夹优先：每个文件夹里有多少可见会话、几个在跑、几个等用户处理 ──────────────
-                  // 「等用户处理」看官方状态表（审批 / 计划待审 / 提问），和会话行上的橙点是同一个来源。
-                  const statuses = typeof props.useSessionStatus === 'function' ? props.useSessionStatus(value => value) : null;
-                  const pendingKey = statuses && typeof statuses[Symbol.iterator] === 'function' ? [...statuses].filter(([, status]) => status?.pendingInteraction).map(([id]) => id).sort().join('|') : '';
-                  const pending = React.useMemo(() => new Set(pendingKey ? pendingKey.split('|') : []), [pendingKey]);
                   const activeKey = JSON.stringify(active);
                   const folderStats = React.useMemo(() => {
                     if (!folderOn || !grouped) return {};
@@ -1514,7 +1559,7 @@ window.__ModuleLoader__.load({
                       if (running.has(item.sessionId)) entry.running++;
                       if (pending.has(item.sessionId)) entry.waiting++;
                       if (held.has(item.sessionId)) entry.held++;
-                      if (matches(state, item.sessionId, active, key)) entry.shown++;
+                      if (sessionMatches(state, item.sessionId, active, key, { running, pending })) entry.shown++;
                     }
                     // 没有可见会话的文件夹平时不统计；自己带状态（置顶、雪藏、手动标签）时要有一行，行上才画得出来
                     const blank = () => ({ total: 0, running: 0, waiting: 0, held: 0, shown: 0, hit: false, attention: false, until: 0, pinned: false, manual: false, tags: [] });
@@ -1526,8 +1571,10 @@ window.__ModuleLoader__.load({
                       entry.manual = folderManualTags(state.folders, key) !== null;
                       const ids = folderTagIds({ folders: state.folders, assignments: state.assignments, workspaceId: key, sessionIds: members[key] });
                       entry.tags = state.tags.filter(tag => ids.includes(tag.id)).map(tag => tag.id);
-                      // 筛选对文件夹本身也生效：文件夹的有效标签命中了，整个文件夹留下（里面的会话按各自的有效标签筛）
-                      entry.hit = active.untagged ? !ids.length : !active.ids.length || (active.mode === 'all' ? active.ids.every(id => ids.includes(id)) : active.ids.some(id => ids.includes(id)));
+                      // 筛选对文件夹本身也生效：文件夹的有效标签命中了，整个文件夹留下（里面的会话按各自的有效标签筛）。
+                      // 状态视图（等我 / 在跑）不看文件夹自己那一层；「无任务」反过来，只在没有可见会话时算命中
+                      entry.hit = statusOf(active) ? active.status === 'empty' && entry.total === 0
+                        : active.untagged ? !ids.length : !active.ids.length || (active.mode === 'all' ? active.ids.every(id => ids.includes(id)) : active.ids.some(id => ids.includes(id)));
                       // 雪藏的文件夹不需要注意：不自动展开
                       entry.attention = !entry.until && (entry.running > 0 || entry.waiting > 0);
                     }
@@ -1536,17 +1583,21 @@ window.__ModuleLoader__.load({
                   React.useEffect(() => { folders.set(folderStats); }, [folderStats]);
                   // 点了标签页签（或悬停预览）时，自己和后代里都没有命中会话的文件夹不显示。
                   // 文件夹自己的有效标签命中了筛选（hit）也算留下：它的会话按各自的有效标签筛（手动打在文件夹上的，里面的会话都算带上）。
+                    // 「无任务」反过来：只留没有可见会话的文件夹——平时不统计的文件夹（没有会话、自己也没状态）也要算进来。
+                    // 「未分组」那一行不是文件夹，这个视图里不显示。
+                  // 侧栏里的全部文件夹（官方工作区列表）：「无任务」入口数的就是这里面没有可见会话的。
+                  const folderIds = React.useMemo(() => Array.isArray(rawWorkspaces?.items) ? rawWorkspaces.items.map(item => item.workspaceId) : [], [rawWorkspaces]);
                   const hiddenKey = React.useMemo(() => {
                     if (!folderOn || !grouped || !filterActive(active) || !Array.isArray(rawWorkspaces?.items)) return '';
-                    const ids = rawWorkspaces.items.map(item => item.workspaceId);
-                    const shown = new Set(ids.filter(id => folderStats[id]?.shown > 0 || folderStats[id]?.hit));
+                    const emptyView = statusOf(active) === 'empty';
+                    const shown = new Set(folderIds.filter(id => emptyView ? !!id && !(folderStats[id]?.total > 0) : folderStats[id]?.shown > 0 || folderStats[id]?.hit));
                     // 当前打开的那个空白「新会话」所在的文件夹照常显示：官方筛选时只保留它这一条空白会话，别的空白会话本来就不画，
                     // 所以不能拿「筛选后名单里所有空白会话」当理由（30 多个工作区各躺着一个老空白会话，那样等于一个都藏不掉；2026-12-17 端到端抓到）。
                     const current = Object.values(rawSnapshot?.byId || {}).find(row => (row.retainedBy?.mainView ?? 0) > 0)?.id;
                     if (current && rawSnapshot.byId[current]?.blank && workspaceOf[current]) shown.add(workspaceOf[current]);
                     const parents = curView.groupBy === 'workspace-tree' ? folderParents(rawWorkspaces.items) : {};
-                    return JSON.stringify(hiddenFoldersOf(ids, shown, parents));
-                  }, [folderOn, grouped, activeKey, rawWorkspaces, folderStats, rawSnapshot, workspaceOf, curView]);
+                    return JSON.stringify(hiddenFoldersOf(folderIds, shown, parents));
+                  }, [folderOn, grouped, activeKey, rawWorkspaces, folderIds, folderStats, rawSnapshot, workspaceOf, curView]);
                   // 自动展开：里面有会话在跑或等用户处理的文件夹自己展开；都不需要注意了，把「自己展开的」收回去。
                   // 用户手动点开 / 点收过的不碰（扫 DOM 那边的点击监听记在 userToggled 里）。
                   React.useEffect(() => {
@@ -1582,7 +1633,7 @@ window.__ModuleLoader__.load({
                     return { ...base, insertWorkspaceBefore: async () => { ctx.contextMenus.notify('文件夹按状态自动排序（设置 → 会话标签 → 文件夹优先）；要手动拖动，先把它关掉', false); } };
                   }, [props.actions, active, folderOn, grouped]);
                   const searchSessions = React.useCallback(async (...args) =>
-                    filterSearch(await props.searchSessions(...args), state, active, catalog.workspaceOf), [props.searchSessions, state, active, catalog.workspaceOf]);
+                    filterSearch(await props.searchSessions(...args), state, active, catalog.workspaceOf, { running, pending }), [props.searchSessions, state, active, catalog.workspaceOf, running, pending]);
                   React.useEffect(() => { updateUI({ adapter: typeof props.useSessions === 'function' }); }, [props.useSessions]);
                   const tree = h(Original, { ...props, actions, searchSessions,
                     ...(typeof props.useSessions === 'function' ? { useSessions: useFilteredSessions } : {}),
@@ -1591,7 +1642,7 @@ window.__ModuleLoader__.load({
                   if (props.wide === false) return tree;
                   const hide = folderHideRule(hiddenKey ? JSON.parse(hiddenKey) : []);
                   return h('div', { className: 'yxsl-shell' },
-                    h(RailBoundary, {}, h(TagRail, { live: rawSnapshot?.byId, useSessionStatus: props.useSessionStatus })),
+                    h(RailBoundary, {}, h(TagRail, { live: rawSnapshot?.byId, useSessionStatus: props.useSessionStatus, running, folderIds, grouped: folderOn && grouped })),
                     h('div', { className: 'yxsl-shellbody' }, hide && h('style', { 'data-yxsl-folder-hide': '1' }, hide), tree));
                 }
                 saved.set(entry, { Original, Browser });

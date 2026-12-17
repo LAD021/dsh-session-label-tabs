@@ -11,14 +11,19 @@
 //   - 会真实改动标签库：两个普通会话被短暂雪藏（线上窗口里能看到），结束后清除它们的「刚解除」标记。
 //   - 影子宿主和线上宿主共用 workspace.json：端到端里不做会写它的操作（置顶、归档）。
 //   - 影子 profile 名 e2e-shadow，脚本结束时删除。
-//   - 无头页面一加载可能就在最近用过的工作区里建出一个空白会话（2026-12-17 晚两轮各出一个，成因没查清）。
-//     每段之后脚本会报告「本次运行开始后新建的空白会话」；跑完看一眼，分不清是谁建的就别动，报给用户。
+//   - 影子宿主和正式宿主共用 ~/.dsh：会话存储、工作区列表都是同一份。官方客户端一打开就恢复「上次打开的会话」，没有这条记录时
+//     会在最近用过的工作区里连上一个空白会话（没有可复用的就新建；dsh-client-ui-workspace navigation.ts 的 restoreSelection）。
+//     无头页面用的是全新的浏览器存储，所以以前每跑一轮就在用户当时的工作区里多出一个空白会话（2026-12-17 晚三轮各出一个）。
+//     现在每个页面预先带上一条记录（seedSelection），不再建。每段之后仍会报告「本次运行开始后新建的空白会话」，应当是 0 个。
 import { spawn, spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, rmdirSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { homedir, tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const repoDir = join(dirname(fileURLToPath(import.meta.url)), '..');
 
 const profileDir = process.env.DSH_PROFILE_DIR || join(homedir(), '.dsh', 'profiles', 'desktop');
 const cli = process.env.DSH_CLI || join(process.env.APPDATA, 'npm', 'node_modules', '@deepseek-ai', 'dsh', 'lib', 'bin.js');
@@ -36,8 +41,9 @@ const check = (requirement, pass, detail = '') => { results.push({ requirement, 
 // 每一步打一个时间戳：出事时好拿会话的建立时间去对（2026-12-17 晚端到端期间多出一个空白会话，日志没有时间，钉不到哪一步）
 const mark = label => console.log(`[${clock()}] ${label}`);
 /**
- * 本次运行开始之后新建的空白会话（只读：扫会话元数据目录）。端到端不该建任何会话；多出来的就是自己造的，要认领、归档。
- * 无头浏览器停在「选择一个工作区开始」时，一点就会在最近用过的工作区里建一个会话（2026-12-17 下午出过一次）。
+ * 本次运行开始之后新建的空白会话（只读：扫会话元数据目录）。
+ * 影子宿主和正式宿主共用同一个 ~/.dsh，用户同时在用 DSH 时这里也可能报出用户新建的。所以报出来的不能直接当成自己造的去归档：
+ * 页面有没有自己建，看 seedSelection 返回的那对（页面最后连上的是不是预先带上的那个会话）；那个对上了，这里多出来的就不是页面的。
  */
 function blankSessionsSince(t0) {
   const dir = join(dshHome, 'storages', 'session_projcache', 'sessions');
@@ -59,6 +65,36 @@ const reportBlanks = (label, t0) => {
   const found = blankSessionsSince(t0);
   mark(`${label}：本次运行开始后新建的空白会话 ${found.length} 个` + (found.length ? '：' + found.map(item => `${item.id.slice(0, 16)} 建于 ${new Date(item.at).toTimeString().slice(0, 8)} 工作区 ${item.cwd}`).join('；') : ''));
   return found;
+};
+/**
+ * 让页面预先带上「上次打开的会话」，官方客户端打开时就直接连上它，不再在最近用过的工作区里建空白会话（见文件头的说明）。
+ * 挑一个最久没动的可见会话：页面打开它只是读，不碰用户正在用的。返回 { id, title }。
+ */
+async function seedSelection(context) {
+  const { catalog } = await import(pathToFileURL(join(repoDir, 'lib', 'sessions.js')).href);
+  const snap = catalog(dshHome);
+  let snoozes = {}, folders = {};
+  try {
+    const state = JSON.parse(new DatabaseSync(join(dshHome, 'session-labels', 'labels.sqlite'), { readOnly: true }).prepare('select value from labels where id=1').get().value);
+    snoozes = state.snoozes || {}; folders = state.folders || {};
+  } catch { /* 读不到标签库就只在可见会话里挑 */ }
+  // 不挑被雪藏着的（会话自己的，或所在文件夹被雪藏的）：那种文件夹的行上写着「全部雪藏 / 雪藏」，官方为当前会话把它展开，
+  // 会和下面「雪藏的文件夹不替用户展开」那项检查混在一起
+  const now = Date.now();
+  const held = item => (snoozes[item.sessionId] || 0) > now || (folders[snap.workspaceOf?.[item.sessionId]]?.snooze || 0) > now;
+  const oldest = [...snap.items].filter(item => !held(item)).sort((a, b) => a.updatedAt - b.updatedAt)[0];
+  if (!oldest) throw new Error('会话目录是空的，挑不出一个可以预先打开的会话');
+  await context.addInitScript(id => { try { localStorage.setItem('dsh.sessions.current', JSON.stringify({ sessionId: id })); } catch {} }, oldest.sessionId);
+  return { id: oldest.sessionId, title: oldest.title };
+}
+// 页面此刻记着的「上次打开的会话」（官方的 dsh.sessions.current）。启动恢复时它会被写成页面实际连上的那个会话。
+const currentSelection = page => page.evaluate(() => { try { return JSON.parse(localStorage.getItem('dsh.sessions.current') || '{}').sessionId || ''; } catch { return ''; } });
+
+// 页面跑完：它连着的还是预先带上的那个会话，就说明这一段没有在用户的会话存储里新建会话
+const noNewSession = async (page, seeded, label) => {
+  let now = '';
+  try { now = await currentSelection(page); } catch { /* 页面已经关了 */ }
+  check(`${label}的页面没有新建会话`, now === seeded.id, now === seeded.id ? `连的是「${seeded.title}」` : `页面最后连上的是 ${now.slice(0, 16) || '（没有记录）'}，不是预先带上的那个——这一段可能新建了会话`);
 };
 
 // ---------- 影子 profile 与宿主 ----------
@@ -180,6 +216,7 @@ const hhmm = ms => { const t = new Date(ms); return `${pad(t.getHours())}:${pad(
 // Only this browser sees the test tag and timestamps. No POST or real label edits.
 async function tagScenario(browser, url) {
   const context = await browser.newContext({ viewport: { width: 1400, height: 5000 } });
+  const seeded = await seedSelection(context);
   await context.addInitScript(() => localStorage.setItem('youxia-session-labels:tidy', '1'));
   const page = await context.newPage();
   const fixture = { id: 'tag-sort-test', name: '排序测试', color: '#4ADE80', icon: '▷' };
@@ -385,11 +422,12 @@ async function tagScenario(browser, url) {
       return card ? card.textContent.replace(/\s+/g, ' ').trim() : null;
     }).catch(() => null);
     check('会话悬浮卡片里能看到雪藏标志和原因', !!hoverText && hoverText.includes('测试压制原因') && (hoverText.includes('解锁') || hoverText.includes('压制')), hoverText || '没找到悬浮卡片');
-  } finally { await context.close(); }
+  } finally { await noNewSession(page, seeded, '回归这一段'); await context.close(); }
 }
 
 async function scenario(browser, url) {
   const context = await browser.newContext({ viewport: { width: 1400, height: 7000 } });
+  const seeded = await seedSelection(context);
   // 一加载就开着智能排序
   await context.addInitScript(() => { try { localStorage.setItem('youxia-session-labels:tidy', '1'); } catch {} });
   const page = await context.newPage();
@@ -543,6 +581,7 @@ async function scenario(browser, url) {
   for (const until = Date.now() + 8000; Date.now() < until;) { s = await snap(); if (!s.o.snoozed.includes(B) && !diff(s)) { backB = true; break; } await sleep(200); }
   check('手动解除后恢复排序', backB, diff(s) || '');
   check('手动解除后、还没回话：行上挂「刚解除」图标', await releasedBadge(B));
+  await noNewSession(page, seeded, '回归这一段');
   await context.close();
   return [A, B, releasedBefore];
 }
@@ -555,6 +594,7 @@ async function scenario(browser, url) {
 async function folderScenario(browser, url) {
   mark('文件夹优先：开页面');
   const context = await browser.newContext({ viewport: { width: 1400, height: 9000 } });
+  const seeded = await seedSelection(context);
   await context.addInitScript(() => { try { localStorage.setItem('youxia-session-labels:tidy', '1'); } catch {} });
   const page = await context.newPage();
   const posted = [];
@@ -627,10 +667,11 @@ async function folderScenario(browser, url) {
   const wrongState = real.filter(row => row.mark && row.state !== (ownHeld(row.key) ? 'held' : 'idle'));
   check('文件夹行上的状态：整份都被雪藏的写着「全部雪藏」，其余不写', !wrongMark.length && !wrongState.length,
     wrongMark.slice(0, 3).map(row => `${nameOf(row.key)} 页面「${row.mark}」应为「${markOf(row.key)}」`).join('；') || `写了「全部雪藏」的 ${real.filter(row => row.mark && !ownHeld(row.key)).length} 个`);
-  // 需要注意的文件夹（行上写着在跑 / 等你）自己展开是应该的；此外最多只该有「当前打开的会话」所在的那个（官方启动恢复时会展开它）
+  // 需要注意的文件夹（行上写着在跑 / 等你）自己展开是应该的；此外最多只该有「当前打开的会话」所在的那个（官方启动恢复时会展开它，
+  // 它是哪种文件夹都由官方决定，不算插件的）
   const expanded = real.filter(row => row.expanded);
   const unexplained = expanded.filter(row => !/在跑|等你/.test(row.mark || ''));
-  check('不需要注意的文件夹不替用户展开（最多只有官方为当前会话展开的那一个）', unexplained.length <= 1 && !expanded.some(row => row.mark === '全部雪藏' || ownHeld(row.key)),
+  check('不需要注意的文件夹不替用户展开（最多只有官方为当前会话展开的那一个）', unexplained.length <= 1 && !expanded.some(row => (row.mark === '全部雪藏' || ownHeld(row.key)) && !unexplained.includes(row)),
     `展开着的：${expanded.map(row => nameOf(row.key) + (row.mark ? '「' + row.mark + '」' : '')).join(' , ') || '无'}`);
 
   // 点一个有会话的标签页签：只有「自己里面有命中会话」的文件夹留着（当前空白「新会话」所在的文件夹官方会保留，也算；
@@ -674,6 +715,68 @@ async function folderScenario(browser, url) {
   const seen = new Set();
   for (let i = 0; i < 12; i++) { seen.add((await dom()).map(row => row.key + (row.shown ? '' : '?')).join('|')); await sleep(150); }
   check('静止时文件夹顺序不抖（约 2 秒内连采 12 次完全相同）', seen.size === 1, `出现过 ${seen.size} 种`);
+
+  // ── 1.5.0：状态入口（等我 / 在跑 / 无任务）。还是只读。 ──────────────
+  // 隔离宿主里没有在跑、也没有等用户处理的会话（官方状态表不经过接口，造不出来），「等我」「在跑」只能验到：
+  // 入口在、说法对、点下去除了当前新会话所在的文件夹其余都藏起来。「无任务」能完整验——显示着的正好是没有可见会话的文件夹。
+  // 某个文件夹行底下显示着的文字（到下一个文件夹行为止）：用来认「里面只有当前那条空白新会话」的文件夹
+  const folderText = key => page.evaluate(key => {
+    const all = [...document.querySelectorAll('[data-row-key^="workspace:"], [data-row-key="session:"]')];
+    const start = all.findIndex(el => el.getAttribute('data-row-key') === 'workspace:' + key);
+    const titles = [];
+    for (let i = start + 1; i < all.length && !all[i].getAttribute('data-row-key').startsWith('workspace:'); i++) titles.push(all[i].textContent);
+    return titles.join(' ');
+  }, key);
+  // 显示着的文件夹里，说不通为什么显示的（里面连当前新会话都没有的）
+  const unexplainedShown = async rows => {
+    const out = [];
+    for (const row of rows) if (!/新会话|New Session/.test(await folderText(row.key))) out.push(nameOf(row.key));
+    return out;
+  };
+  const railInfo = title => page.$eval(`.yxsl-railitem[title="${title}"]`, el => ({
+    pressed: el.getAttribute('aria-pressed') === 'true', label: el.getAttribute('aria-label') || '',
+    meters: el.querySelectorAll('.yxsl-activity').length, badges: el.querySelectorAll('.yxsl-running-ring, .yxsl-waiting-mark').length }));
+  const railNames = await page.$$eval('.yxsl-railitem', els => els.map(el => el.getAttribute('title')));
+  check('左侧栏的入口顺序：全部 → 等我 → 在跑 → 无任务 → 未打标 → 各标签', railNames.slice(0, 5).join('|') === '全部|等我|在跑|无任务|未打标', railNames.join(' | '));
+  const statusLabels = {};
+  for (const [title, word] of [['等我', '个会话等你处理'], ['在跑', '个会话正在运行'], ['无任务', '个文件夹没有会话']]) {
+    const info = await railInfo(title);
+    statusLabels[title] = info.label;
+    check(`「${title}」入口：读出来的是数量；没有进度条，不叠转圈和角标`, !info.pressed && new RegExp(`^${title}，\\d+ ${word}$`).test(info.label) && info.meters === 0 && info.badges === 0,
+      `${info.label}；进度条 ${info.meters}，角标 ${info.badges}`);
+  }
+  for (const title of ['等我', '在跑']) {
+    await page.$eval(`.yxsl-railitem[title="${title}"]`, el => el.click());
+    await sleep(1200);
+    const after = (await dom()).filter(row => row.key !== '' && row.shown);
+    const extra = await unexplainedShown(after);
+    const info = await railInfo(title);
+    check(`点「${title}」：隔离宿主里没有这种会话，除了当前新会话所在的文件夹，其余文件夹都藏起来；入口是选中态`, info.pressed && !extra.length,
+      `显示着的文件夹 ${after.length} 个；说不通的 ${extra.join(' , ') || '无'}`);
+  }
+  await page.$eval('.yxsl-railitem[title="全部"]', el => el.click());
+  await sleep(800);
+  const emptyFolders = real.filter(row => row.key && !total(row.key));
+  await page.$eval('.yxsl-railitem[title="无任务"]', el => el.click());
+  await sleep(1200);
+  const emptyRows = (await dom()).filter(row => row.key !== '');
+  const emptyShown = emptyRows.filter(row => row.shown);
+  const emptyExtra = await unexplainedShown(emptyShown.filter(row => total(row.key)));
+  const emptyMissing = emptyFolders.filter(row => !emptyRows.find(candidate => candidate.key === row.key)?.shown);
+  // 会话行：除了当前那条空白新会话（官方保留），一条都不该显示
+  const shownSessionTexts = await page.$$eval('[data-row-key^="session:"]', els => els.filter(el => el.offsetParent !== null).map(el => el.textContent.trim()));
+  const unexplainedSessions = shownSessionTexts.filter(text => !/新会话|New Session/.test(text));
+  check('点「无任务」：只显示没有可见会话的文件夹，会话一条都不留', !emptyExtra.length && !emptyMissing.length && !unexplainedSessions.length,
+    `空的 ${emptyFolders.length} 个，显示着的文件夹 ${emptyShown.length} 个；漏掉 ${emptyMissing.map(row => nameOf(row.key)).join(' , ') || '无'}；说不通的文件夹 ${emptyExtra.join(' , ') || '无'}；说不通的会话行 ${unexplainedSessions.length} 条`);
+  const emptySaid = Number((statusLabels['无任务'].match(/无任务，(\d+) /) || [])[1]);
+  check('「无任务」入口上的数 = 没有可见会话的文件夹数', emptySaid === emptyFolders.length, `入口 ${emptySaid}；页面上 ${emptyFolders.length}`);
+  await page.$eval('.yxsl-railitem[title="全部"]', el => el.click());
+  await sleep(1200);
+  const restored = (await dom()).filter(row => row.key !== '');
+  check('从「无任务」回到「全部」：文件夹全部回来', restored.every(row => row.shown), `隐藏着的 ${restored.filter(row => !row.shown).length} 个`);
+  // 状态视图不记进本地存储：刷新后不该一头扎进空列表。这里只查存储里那份筛选不带 status（不真刷新页面）
+  const savedFilter = await page.evaluate(() => localStorage.getItem('youxia-session-labels:filter'));
+  check('状态视图不记进本地存储', !savedFilter || !Object.hasOwn(JSON.parse(savedFilter), 'status'), String(savedFilter).slice(0, 80));
 
   // ── 1.4.0：文件夹自己的标签、置顶（还是只读：标签默认自动汇总，不写标签库就能验） ──────────────
   // 裁判公式：文件夹的有效标签 = 手动设过的（folders[ws].tags 是数组）就用它，否则是里面会话标签的并集；
@@ -729,6 +832,7 @@ async function folderScenario(browser, url) {
   }
   mark('文件夹优先：这一段结束');
   check('文件夹优先这一段没有发任何写请求', posted.length === 0, posted.join(',') || '无');
+  await noNewSession(page, seeded, '文件夹优先这一段');
   await context.close();
 }
 

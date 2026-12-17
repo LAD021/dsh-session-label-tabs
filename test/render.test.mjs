@@ -144,19 +144,20 @@ test('悬停页签弹出所有标签名；划到某个标签，会话列表实�
   const tree = render(Browser(props));
   const railButtons = [];
   walk(tree, node => { if (String(node?.className || '').includes('yxsl-railitem')) railButtons.push(node); });
-  assert.equal(railButtons.length, 4, '页签条应有 全部/未打标/等待中/小任务 四项');
+  // 这个环境里没有官方的工作区列表（没传 useWorkspaces），「无任务」入口不出现
+  assert.equal(railButtons.length, 6, '页签条应有 全部/等我/在跑/未打标/等待中/小任务 六项');
 
   const flyRows = [];
   walk(tree, node => { if (String(node?.className || '').includes('yxsl-railflyitem')) flyRows.push(node); });
-  assert.equal(flyRows.length, 4, '悬停区应列出全部四项标签名');
+  assert.equal(flyRows.length, 6, '悬停区应列出全部六项');
   const flyNames = flyRows.map(node => {
     const name = node.children.find(c => String(c?.className || '').includes('yxsl-railflyname'));
     const text = name?.children;
     return Array.isArray(text) ? text.flat().join('') : String(text);
   });
-  assert.deepEqual(flyNames, ['全部', '未打标', '等待中', '小任务']);
+  assert.deepEqual(flyNames, ['全部', '等我', '在跑', '未打标', '等待中', '小任务']);
 
-  // 计数只算未归档：session-a 已归档，所以「等待中」只剩 1 条
+  // 计数只算未归档：session-a 已归档，所以「等待中」只剩 1 条；「等我」是 session-c，「在跑」是 session-b
   const counts = {};
   flyRows.forEach(node => {
     const name = node.children.find(c => String(c?.className || '').includes('yxsl-railflyname'));
@@ -164,18 +165,19 @@ test('悬停页签弹出所有标签名；划到某个标签，会话列表实�
     const label = Array.isArray(name?.children) ? name.children.flat().join('') : String(name?.children);
     if (count) counts[label] = Array.isArray(count.children) ? count.children.flat().join('') : String(count.children);
   });
-  assert.deepEqual(counts, { 全部: '2', 未打标: '1', 等待中: '1', 小任务: '1' }, '计数应当是未归档的会话数；未打标 = 总数 - 已打标');
+  assert.deepEqual(counts, { 全部: '2', 等我: '1', 在跑: '1', 未打标: '1', 等待中: '1', 小任务: '1' }, '计数应当是未归档的会话数；未打标 = 总数 - 已打标');
 
   // 已归档的 A 即使正在跑也不计；B 同时给两个标签各贡献一次。
+  // 「等我」「在跑」两个入口自己就是那个记号：没有进度条，也不叠转圈 / 角标。
   const meters = buttons => buttons.map(button => {
-    const bar = button.children.find(child => child.className === 'yxsl-activity');
+    const bar = button.children.find(child => child?.className === 'yxsl-activity');
     return [bar?.props.title, bar?.children[0]?.props.style.width];
   });
   assert.deepEqual(meters(railButtons), [
-    ['正在运行 1/2（50%）', '50%'], ['正在运行 0/1（0%）', '0%'],
+    ['正在运行 1/2（50%）', '50%'], [undefined, undefined], [undefined, undefined], ['正在运行 0/1（0%）', '0%'],
     ['正在运行 1/1（100%）', '100%'], ['正在运行 1/1（100%）', '100%'],
   ]);
-  assert.ok(flyRows.every(row => !row.children.some(child => child.className === 'yxsl-activity')), '展开菜单保留原来的文字和数量布局');
+  assert.ok(flyRows.every(row => !row.children.some(child => child?.className === 'yxsl-activity')), '展开菜单保留原来的文字和数量布局');
   const indicators = button => {
     const modes = [];
     walk(button, node => {
@@ -184,15 +186,21 @@ test('悬停页签弹出所有标签名；划到某个标签，会话列表实�
     });
     return modes;
   };
-  assert.deepEqual(railButtons.map(indicators), [['running', 'waiting'], ['waiting'], ['running'], ['running']]);
+  assert.deepEqual(railButtons.map(indicators), [['running', 'waiting'], [], [], ['waiting'], ['running'], ['running']]);
   assert.match(railButtons[0].props['aria-label'], /等待你处理 1 条/);
-  assert.match(railButtons[1].props['aria-label'], /等待你处理 1 条/);
+  assert.equal(railButtons[1].props['aria-label'], '等我，1 个会话等你处理');
+  assert.equal(railButtons[2].props['aria-label'], '在跑，1 个会话正在运行');
+  assert.match(railButtons[3].props['aria-label'], /等待你处理 1 条/);
   statuses.delete('session-c');
   ALL.byId['session-b'].running = false;
   const next = [];
   walk(render(Browser(props)), node => { if (String(node.className || '').startsWith('yxsl-railitem')) next.push(node); });
-  assert.deepEqual(meters(next).map(([, width]) => width), ['0%', '0%', '0%', '0%']);
-  assert.deepEqual(next.map(indicators), [[], [], [], []]);
+  assert.deepEqual(meters(next), [
+    ['正在运行 0/2（0%）', '0%'], [undefined, undefined], [undefined, undefined], ['正在运行 0/1（0%）', '0%'],
+    ['正在运行 0/1（0%）', '0%'], ['正在运行 0/1（0%）', '0%'],
+  ]);
+  assert.deepEqual(next.map(indicators), [[], [], [], [], [], []]);
+  assert.equal(next[1].props['aria-label'], '等我，0 个会话等你处理');
 
   // 未悬停时，原生列表拿到的是全部会话
   assert.deepEqual(passed.useSessions(v => v).ids, ['session-a', 'session-b']);

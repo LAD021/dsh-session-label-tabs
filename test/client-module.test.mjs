@@ -82,6 +82,34 @@ test('followTarget 只认单标签筛选', async () => {
   assert.equal(module.followTarget({ ids: [], mode: 'any', untagged: false }), null, '全部视图不跟');
   assert.equal(module.followTarget({ ids: [], mode: 'any', untagged: true }), null, '未打标视图不跟');
   assert.equal(module.followTarget({ ids: ['a', 'b'], mode: 'any', untagged: false }), null, '多标签不跟');
+  assert.equal(module.followTarget({ ids: ['a'], mode: 'any', untagged: false, status: 'waiting' }), null, '状态视图不跟');
+});
+
+test('sessionMatches：状态视图只看会话的实时状态、和标签互斥；无任务一条会话都不留；单列表里无任务不筛', async () => {
+  const module = await load();
+  const live = { pending: new Set(['w1']), running: new Set(['r1', 'r2']) };
+  const state = { assignments: { a: ['t'], b: [] }, folders: {} };
+  const view = status => ({ ids: ['t'], mode: 'any', untagged: false, status });
+  for (const id of ['a', 'b', 'w1', 'r1', 'x']) {
+    assert.equal(module.sessionMatches(state, id, view('waiting'), undefined, live), live.pending.has(id), '等我 ' + id);
+    assert.equal(module.sessionMatches(state, id, view('running'), undefined, live), live.running.has(id), '在跑 ' + id);
+    assert.equal(module.sessionMatches(state, id, view('empty'), undefined, live), false, '无任务 ' + id);
+  }
+  // 带着标签的条件一起给也没用：状态视图优先
+  assert.equal(module.sessionMatches(state, 'w1', view('waiting'), undefined, live), true, 'w1 没有标签 t，照样算命中');
+  assert.equal(module.sessionMatches(state, 'a', { ids: ['t'], mode: 'any', untagged: false }, undefined, live), true, '没有状态就按标签算');
+  assert.equal(module.sessionMatches(state, 'b', { ids: ['t'], mode: 'any', untagged: false }, undefined, live), false);
+  assert.equal(module.statusOf({ status: 'waiting' }), 'waiting');
+  assert.equal(module.statusOf({ status: 'bogus' }), '', '不认识的状态当作没有');
+  assert.equal(module.statusOf({}), '');
+  assert.equal(module.filterActive({ ids: [], untagged: false, status: 'running' }), true, '状态视图下不能让官方把筛过的子集存成手动顺序');
+  const snapshot = { ids: ['a', 'b', 'n'], byId: { a: {}, b: {}, n: { blank: true } } };
+  const idsOf = value => [...value.ids];
+  assert.deepEqual(idsOf(module.filterSnapshot(snapshot, state, view('running'), {}, live)), ['n'], '空白会话照常保留');
+  assert.deepEqual(idsOf(module.filterSnapshot(snapshot, state, view('empty'), {}, { grouped: false })), ['a', 'b', 'n'], '单列表里「无任务」不筛');
+  assert.deepEqual(idsOf(module.filterSnapshot(snapshot, state, view('empty'), {}, { grouped: true })), ['n']);
+  assert.deepEqual(idsOf(module.filterSnapshot(snapshot, state, view('waiting'), {}, live)), ['n']);
+  assert.equal(module.filterSearch({ items: [{ sessionId: 'r1' }, { sessionId: 'b' }] }, state, view('running'), {}, live).items.length, 1, '搜索结果也按状态视图筛');
 });
 
 test('autoTags：新会话只打默认标签「一直跑」，不跟随当前筛选', async () => {
