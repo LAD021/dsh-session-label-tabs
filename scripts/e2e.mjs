@@ -7,6 +7,7 @@
 //   DSH_CLI           dsh 命令行入口，默认 %APPDATA%/npm/node_modules/@deepseek-ai/dsh/lib/bin.js
 //   PLAYWRIGHT_CORE   playwright-core 包目录，默认 ~/.dsh/mcp/node_modules/playwright-core；浏览器用系统 Edge
 //   DSH_PLUGIN_DIR    给了就验这个目录里的插件（比如还没覆盖到线上的一份副本），不给就验线上装的那份
+//   DSH_E2E_SHOT      给了一个目录，就把左侧的入口条（收起 / 展开）和「等我」「无任务」两个视图截下来（界面验收用）
 // 注意:
 //   - 会真实改动标签库：两个普通会话被短暂雪藏（线上窗口里能看到），结束后清除它们的「刚解除」标记。
 //   - 影子宿主和线上宿主共用 workspace.json：端到端里不做会写它的操作（置顶、归档）。
@@ -738,6 +739,22 @@ async function folderScenario(browser, url) {
     meters: el.querySelectorAll('.yxsl-activity').length, badges: el.querySelectorAll('.yxsl-running-ring, .yxsl-waiting-mark').length }));
   const railNames = await page.$$eval('.yxsl-railitem', els => els.map(el => el.getAttribute('title')));
   check('左侧栏的入口顺序：全部 → 等我 → 在跑 → 无任务 → 未打标 → 各标签', railNames.slice(0, 5).join('|') === '全部|等我|在跑|无任务|未打标', railNames.join(' | '));
+  // 界面验收用（DSH_E2E_SHOT=<目录>）：把左侧的入口条和会话列表截下来。收起时只有图标，鼠标移上去展开才看得到名字和数量，两种都截。
+  // 截图不动用户的窗口（这是无头页面），所以「自己打开自己测、截图才算数」在这里做。
+  const shotDir = process.env.DSH_E2E_SHOT || '';
+  const shotSide = async (name, width = 460) => { if (shotDir) await page.screenshot({ path: join(shotDir, name), clip: { x: 0, y: 0, width, height: 640 } }); };
+  if (shotDir) {
+    mkdirSync(shotDir, { recursive: true });
+    await page.mouse.move(700, 400);
+    await sleep(400);
+    await shotSide('rail-collapsed.png');
+    await page.locator('.yxsl-rail').hover({ position: { x: 10, y: 10 } });
+    await sleep(500);
+    await shotSide('rail-hover.png', 360);
+    await page.mouse.move(700, 400);
+    await sleep(400);
+    mark('已截入口条（收起 / 展开）→ ' + shotDir);
+  }
   const statusLabels = {};
   for (const [title, word] of [['等我', '个会话等你处理'], ['在跑', '个会话正在运行'], ['无任务', '个文件夹没有会话']]) {
     const info = await railInfo(title);
@@ -753,6 +770,7 @@ async function folderScenario(browser, url) {
     const info = await railInfo(title);
     check(`点「${title}」：隔离宿主里没有这种会话，除了当前新会话所在的文件夹，其余文件夹都藏起来；入口是选中态`, info.pressed && !extra.length,
       `显示着的文件夹 ${after.length} 个；说不通的 ${extra.join(' , ') || '无'}`);
+    if (shotDir && title === '等我') await shotSide('status-waiting.png');
   }
   await page.$eval('.yxsl-railitem[title="全部"]', el => el.click());
   await sleep(800);
@@ -770,6 +788,7 @@ async function folderScenario(browser, url) {
     `空的 ${emptyFolders.length} 个，显示着的文件夹 ${emptyShown.length} 个；漏掉 ${emptyMissing.map(row => nameOf(row.key)).join(' , ') || '无'}；说不通的文件夹 ${emptyExtra.join(' , ') || '无'}；说不通的会话行 ${unexplainedSessions.length} 条`);
   const emptySaid = Number((statusLabels['无任务'].match(/无任务，(\d+) /) || [])[1]);
   check('「无任务」入口上的数 = 没有可见会话的文件夹数', emptySaid === emptyFolders.length, `入口 ${emptySaid}；页面上 ${emptyFolders.length}`);
+  await shotSide('status-empty-folders.png');
   await page.$eval('.yxsl-railitem[title="全部"]', el => el.click());
   await sleep(1200);
   const restored = (await dom()).filter(row => row.key !== '');
