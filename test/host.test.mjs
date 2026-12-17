@@ -11,7 +11,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 
 const repo = fileURLToPath(new URL('..', import.meta.url));
-const { publishEndpoint } = await import(pathToFileURL(join(repo, 'index.js')).href);
+const { publishEndpoint, registerRoute } = await import(pathToFileURL(join(repo, 'index.js')).href);
 const A = 'session-11111111-1111-4111-8111-111111111111';
 const B = 'session-22222222-2222-4222-8222-222222222222';
 // 临时库里的那个工作区（文件夹）；id 和真实的一样是 UUID
@@ -144,6 +144,35 @@ test('快照：没打标签的会话也在 items 里', async t => {
 });
 
 // ── 文件夹（工作区）自己的那一层（v1.4.0）────────────────────────────────────────
+
+test('登记路由：同一路径上留着上一代实例的登记时接管过来；别的错照旧抛；正常时不多事', async t => {
+  const host = await start(); t.after(() => host.stop());
+  // 照宿主网页服务的写法造一个：重复的 (kind, path) 抛 duplicate，登记函数返回摘除函数
+  const fake = () => {
+    const exact = new Map();
+    return { exact, register: route => { if (exact.has(route.path)) throw new Error(`webserver: duplicate ${route.kind} route "${route.path}"`); exact.set(route.path, route); return () => exact.delete(route.path); } };
+  };
+  const route = id => ({ kind: 'exact', path: '/youxia-session-labels/api', handler: id });
+  const fresh = fake(), first = registerRoute(fresh, route('新'));
+  assert.equal(fresh.exact.get(route().path).handler, '新', '没有旧登记时就是普通登记');
+  assert.equal(typeof first, 'function');
+  // 上一代没摘干净：表里是旧的
+  const stale = fake();
+  stale.register(route('上一代'));
+  const taken = registerRoute(stale, route('新一代'));
+  assert.equal(stale.exact.get(route().path).handler, '新一代', '接管后表里是新一代的处理函数');
+  assert.equal(stale.exact.size, 1, '同一路径只有一份');
+  taken();
+  assert.equal(stale.exact.size, 0, '摘除函数摘的是新一代这一份');
+  // 别的错不吞
+  const broken = { exact: new Map(), register: () => { throw new Error('端口没起来'); } };
+  assert.throws(() => registerRoute(broken, route('x')), /端口没起来/);
+  // 报的是重复、但表里其实没有（不合常理）：也不接管，原样抛
+  const odd = { exact: new Map(), register: () => { throw new Error('webserver: duplicate exact route "/youxia-session-labels/api"'); } };
+  assert.throws(() => registerRoute(odd, route('x')), /duplicate/);
+  // 线上这个宿主：接口活着（真实宿主上路由已登记）
+  assert.equal((await host.api()).folders && typeof (await host.api()).folders, 'object');
+});
 
 test('文件夹的标签 / 置顶 / 雪藏：经真实 HTTP 处理器落库并回读；接口总是带 folders 和文件夹目录', async t => {
   const host = await start(); t.after(() => host.stop());

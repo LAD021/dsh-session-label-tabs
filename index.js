@@ -311,40 +311,63 @@ export function autoTagSession(store, session) {
   }
 }
 
+/**
+ * 登记网页路由。同一路径上已经有一份登记（宿主报 duplicate exact route）时，只有一种说得通的情况：
+ * 上一代插件实例被热重载换掉时没收尾干净，路由还挂在表里。2026-12-17 出过：上一代的收尾在中途抛了错，
+ * 没走到摘路由那一步，新一代登记路由就撞车、没登记上，接口一直是旧代码在答。
+ * 路径是自己插件的，接管过来；别的情况照旧把错抛出去。
+ */
+export function registerRoute(webServer, route) {
+  try { return webServer.register(route); }
+  catch (error) {
+    const table = webServer.exact;
+    if (!/duplicate exact route/.test(String(error?.message ?? '')) || !(table instanceof Map) || !table.has(route.path)) throw error;
+    table.delete(route.path);
+    console.warn('[session-label-tabs] ' + route.path + ' 上留着上一代实例的路由登记（热重载没收尾干净），已接管');
+    return webServer.register(route);
+  }
+}
+
 export function apply(ctx) {
   ctx.inject(['webServer', 'connection'], scoped => {
     scoped.effect(() => {
       const home = process.env.DSH_HOME || join(homedir(), '.dsh');
       const dir = join(home, 'session-labels');
       const file = join(dir, CONFIG_NAME);
+      // 收尾逐项做、互不影响：任何一项抛错都不能挡住后面的。2026-12-17 热重载时，上一代的收尾在中途抛错，
+      // 路由没摘、库没关，新一代登记路由就撞了车。自己建的资源（路由、落盘地址、配置监听、库）排在前面先收。
+      const disposers = [];
+      const keep = dispose => { if (typeof dispose === 'function') disposers.push(dispose); return dispose; };
+      const store = openStore(join(dir, 'labels.sqlite'));
+      disposers.push(() => store.close());
+      // webServer.authPolicy 是 0.3.0 才有的：那之后请求由宿主先认证，handler 收 peer。
+      const hostAuthenticates = typeof scoped.webServer.authPolicy === 'function';
+      // 路由先登记：登记不上就没有后面的监听和订阅，也就没有别的东西要回滚（只有刚打开的库，关掉再抛）
+      try { keep(registerRoute(scoped.webServer, { kind: 'exact', path: ROUTE, auth: routeAuth, handler: handler(scoped, store, hostAuthenticates) })); }
+      catch (error) { store.close(); throw error; }
+      const profile = scoped.get?.('profileContext')?.name || process.env.DSH_PROFILE || 'default';
+      keep(publishEndpoint(scoped.webServer, endpointPath(home, profile), profile));
       try { ensureLocalToken(localTokenPath(home)); }
       catch (error) { console.warn('[session-label-tabs] 本地令牌写入失败，脚本通道不可用：' + error.message); }
-      const store = openStore(join(dir, 'labels.sqlite'));
       if (!(() => { try { readFileSync(file, 'utf8'); return true; } catch { return false; } })()) seedConfig(store, file);
       try { applyConfig(store, file); } catch (error) { console.warn('[session-label-tabs] 配置应用失败：' + error.message); }
       watchFile(file, { interval: 1500 }, () => {
         try { applyConfig(store, file); } catch (error) { console.warn('[session-label-tabs] 配置应用失败：' + error.message); }
       });
-      // webServer.authPolicy 是 0.3.0 才有的：那之后请求由宿主先认证，handler 收 peer。
-      const hostAuthenticates = typeof scoped.webServer.authPolicy === 'function';
-      const stop = scoped.webServer.register({ kind: 'exact', path: ROUTE, auth: routeAuth, handler: handler(scoped, store, hostAuthenticates) });
-      const profile = scoped.get?.('profileContext')?.name || process.env.DSH_PROFILE || 'default';
-      const stopEndpoint = publishEndpoint(scoped.webServer, endpointPath(home, profile), profile);
+      disposers.push(() => unwatchFile(file));
       // 一旦用户在被雪藏的会话里说话，就解除它的雪藏（所在文件夹的雪藏也一并解除）。
-      const offPrompt = scoped.on('session/event', (session, event) => {
+      keep(scoped.on('session/event', (session, event) => {
         const id = session?.id ?? session?.header?.id;
         if (id && isUserPrompt(event)) releaseOnPrompt(store, id, cachedCatalog(home).workspaceOf);
-      }, { global: true });
+      }, { global: true }));
       // 新会话自动打默认标签：挂在宿主事件上，不依赖浏览器开着或刷新过。
-      const offCreated = scoped.on('session/created', session => { autoTagSession(store, session); }, { global: true });
+      keep(scoped.on('session/created', session => { autoTagSession(store, session); }, { global: true }));
       // 雪藏状态与原因注入系统提示：AI 每步都读得到（用户 2026-12-10）。
       // systemPrompt 服务不存在时（纯 CLI 场景）自动跳过，标签本身不受影响。
-      let stopSnoozePrompt = () => {};
-      let offSnoozeInject = () => {};
       if (typeof scoped.inject === 'function') {
         try {
-          offSnoozeInject = scoped.inject(['systemPrompt'], inner => {
-            stopSnoozePrompt = inner.effect(() => inner.systemPrompt.context({
+          keep(scoped.inject(['systemPrompt'], inner => {
+            inner.effect(() => inner.systemPrompt.context({
               name: 'session-labels:snooze',
               order: 60,
               // 原因里可能有 {{ }}，关掉插值免得渲染抛错
@@ -352,10 +375,15 @@ export function apply(ctx) {
               // 每步现读会话目录：会话归到哪个文件夹、文件夹叫什么，都以当前为准（目录有 3 秒缓存）
               text: context => { const catalog = cachedCatalog(home); return snoozePrompt(store, context, Date.now(), catalog.workspaceOf, catalog.workspaces); },
             }));
-          }) || (() => {});
+          }));
         } catch (error) { console.warn('[session-label-tabs] 雪藏提示注入失败：' + error.message); }
       }
-      return () => { if (typeof offPrompt === 'function') offPrompt(); if (typeof offCreated === 'function') offCreated(); stopSnoozePrompt(); offSnoozeInject(); stop(); stopEndpoint(); unwatchFile(file); store.close(); };
+      return () => {
+        for (const dispose of disposers.splice(0)) {
+          try { dispose(); }
+          catch (error) { console.warn('[session-label-tabs] 收尾时出错（不影响其余各项）：' + (error?.message || error)); }
+        }
+      };
     });
   });
 }
