@@ -27,10 +27,10 @@ window.__ModuleLoader__.load({
     const idsFor = (state, id) => own(state.assignments, id) ? state.assignments[id] : [];
     // 文件夹（工作区）手动打的标签；没手动设过（自动汇总）返回 null。
     const folderManual = (state, workspaceId) => Array.isArray(state.folders?.[workspaceId]?.tags) ? state.folders[workspaceId].tags : null;
-    // 会话的有效标签：自己的，加上所在文件夹手动打的（整个文件夹的标签）。不给文件夹就只看自己的。
+    // 会话的有效标签。规则只有一份，在 lib/rank.js 的 sessionTagIds（内联在下面）：
+    // 所在文件夹手动设过标签（清空也算）就以文件夹为准，里面的会话跟着文件夹走；否则是会话自己的。不给文件夹就只看自己的。
     function tagsOf(state, id, workspaceId) {
-      const mine = idsFor(state, id), manual = workspaceId ? folderManual(state, workspaceId) : null;
-      return manual && manual.length ? [...new Set([...mine, ...manual])] : mine;
+      return sessionTagIds({ folders: state.folders, assignments: state.assignments, sessionId: id, workspaceId });
     }
     // 宿主半边支持文件夹标签 / 雪藏 / 置顶：快照里带 folders 这一块才算（旧宿主不带）。
     const foldersSupported = state => !!state && typeof state.folders === 'object' && state.folders !== null;
@@ -210,6 +210,7 @@ window.__ModuleLoader__.load({
 
     /**
      * 文件夹的有效标签：手动设过就用手动的，否则是里面会话标签的并集。
+     * 手动设过之后，里面会话的有效标签也是这个列表（见 sessionTagIds）。
      * @param sessionIds 这个文件夹里的会话
      * @returns 标签 id 数组（去重）；一个都没有返回空数组
      */
@@ -222,15 +223,16 @@ window.__ModuleLoader__.load({
     }
 
     /**
-     * 会话的有效标签：自己的，加上所在文件夹手动打的（整个文件夹的标签）。
-     * 文件夹是自动汇总时不往回加——那只是它里面会话标签的并集，加回去等于什么都没加。
+     * 会话的有效标签。
+     * 所在文件夹手动设过标签（数组；空数组也算）→ 以文件夹为准：就是这个列表，会话自己的先收着。
+     *   用户 2026-12-18：「异步算法我已经拿掉分组了怎么还在分组」——在文件夹上拿掉的，里面的会话不该还留在那个分组里。
+     *   会话自己的标签不删，文件夹改回自动汇总（folders 里不再是数组）就回来。
+     * 文件夹是自动汇总、或者没有文件夹 → 会话自己的。
      * @returns 标签 id 数组（去重）
      */
     function sessionTagIds({ folders, assignments = {}, sessionId, workspaceId }) {
-      const out = [...(assignments[sessionId] ?? [])];
       const manual = folderManualTags(folders, workspaceId);
-      if (manual) for (const tag of manual) if (!out.includes(tag)) out.push(tag);
-      return out;
+      return [...new Set(manual ?? assignments[sessionId] ?? [])];
     }
 
     /**
@@ -1027,15 +1029,9 @@ window.__ModuleLoader__.load({
         }
         function Marks({ sessionId }) {
           const state = useSource(data), catalog = useSource(sessions);
-          // 有效标签：自己的，加上所在文件夹手动打的（整个文件夹的标签）
+          // 标签的色点不在这里画：1.7.0 起画在标题后面，和文件夹行是同一个画法、同一个口径（用户 2026-12-18：「不管是项目还是会话，
+          // 一视同仁显示」；见 scan 里会话行的「色点」）。行尾只剩雪藏的胶囊和「刚解除」的小图标。
           const workspaceId = catalog.workspaceOf?.[sessionId];
-          const ids = new Set(tagsOf(state, sessionId, workspaceId));
-          const tags = state.tags.filter(tag => ids.has(tag.id));
-          const preview = useSource(hover), chosen = useSource(filter);
-          const current = followTarget(preview || chosen);
-          const primary = state.appearance === 'marks' ? null : titleTag(tags, current);
-          // 行上只显示颜色标签；分组留在左侧栏，不在这里重复显示（用户 2026-12-09：「不要显示多余标签」）。
-          const shown = tags.filter(tag => tag !== primary && tagKind(tag) === 'color');
           // 被雪藏（snooze）的会话：行上的相对时间换成括号里的解锁时间（官方的时间元素由样式藏起来），到点自动恢复。
           const { until, folder: fromFolder, note: reason } = snoozeOf(state, sessionId, workspaceId);
           const held = until > Date.now();
@@ -1044,11 +1040,8 @@ window.__ModuleLoader__.load({
           const since = Number(state.released?.[sessionId]);
           const updatedAt = Number(catalog.items?.find(item => item.sessionId === sessionId)?.updatedAt || 0);
           const justReleased = !held && since > 0 && updatedAt <= since;
-          if (!shown.length && !held && !justReleased) return null;
-          const label = shown.map(tag => tag.name).join('、');
+          if (!held && !justReleased) return null;
           return h(React.Fragment, {},
-            shown.length > 0 && h('span', { className: 'yxsl-marks', title: label, 'aria-label': `标签：${label}` },
-              ...shown.map(tag => h(TagIcon, { key: tag.id, size: 12, color: tagTone(tag), filled: true }))),
             // 雪藏中：小胶囊 = 小锁 + 时间（加粗等宽）+「解锁」；跨天时前面带日期。
             held && h(SnoozePill, { sessionId, until, note, folder: fromFolder }),
             justReleased && h('span', { className: 'yxsl-released', 'data-yxsl-released': sessionId, title: '刚解除雪藏，还没有你的反馈', 'aria-label': '刚解除雪藏，还没有你的反馈' },
@@ -1119,10 +1112,14 @@ window.__ModuleLoader__.load({
             h('div', { className: 'yxsl-filterlist' }, ...list.map(row)));
           const groups = state.tags.filter(tag => tagKind(tag) === 'group');
           const colors = state.tags.filter(tag => tagKind(tag) === 'color');
+          // 这个会话所在的文件夹手动维护标签时，它的有效标签是文件夹的（见 tagsOf）：在选择器里说清楚，免得以为改了没生效
+          const catalog = useSource(sessions);
+          const seat = isFolder ? '' : catalog.workspaceOf?.[sessionId];
+          const follows = seat && folderManual(state, seat) !== null ? (catalog.workspaces?.[seat]?.title || '所在文件夹') : '';
           return h('div', { ref: boxRef, className: 'yxsl yxsl-filter yxsl-tagpicker', 'aria-label': isFolder ? '修改文件夹标签' : '修改会话标签' },
             h('div', { className: 'yxsl-filterlabel' }, isFolder
-              ? (manual ? '手动维护的标签 · 每次修改立即保存' : '自动汇总自文件夹里的会话 · 改一下就改成手动，之后不再跟着会话变')
-              : '两栏都能多选 · 每次修改立即保存'),
+              ? (manual ? '手动维护的标签 · 里面的会话都以这里为准 · 每次修改立即保存' : '自动汇总自文件夹里的会话 · 改一下就改成手动，之后里面的会话跟着文件夹走')
+              : (follows ? `以所在文件夹「${follows}」为准 · 这里改的是它自己的标签，文件夹改回「自动汇总」后才生效` : '两栏都能多选 · 每次修改立即保存')),
             h('div', { className: 'yxsl-pickercols' },
               column('分组', '进左侧栏，用来过滤', groups),
               column('颜色标签', '只上色，不进左侧栏', colors)));
@@ -1752,9 +1749,10 @@ window.__ModuleLoader__.load({
           const style = document.createElement('style'); style.textContent = css; document.head.append(style);
           let queued = false;
           const touched = new Map();
+          // 会话标题上改过的东西：标题色、按行算的那一档色、色点（1.7.0 起和文件夹行同一个画法）。卸载、没有标签、标签没了时逐个还原。
           const clearColor = title => {
-            title.classList.remove('yxsl-title-color', 'yxsl-title-variant');
-            for (const key of ['--yxsl-color', '--yxsl-hue', '--yxsl-chroma']) title.style.removeProperty(key);
+            title.classList.remove('yxsl-title-color', 'yxsl-title-variant', 'yxsl-foldtags');
+            for (const key of ['--yxsl-color', '--yxsl-hue', '--yxsl-chroma', '--yxsl-ntags', '--yxsl-t1', '--yxsl-t2', '--yxsl-t3']) title.style.removeProperty(key);
           };
           // 改过标签色点的文件夹标题：文件夹行 → 标题元素。卸载 / 关掉文件夹优先时逐个还原。
           const folderTouched = new Map();
@@ -1773,25 +1771,35 @@ window.__ModuleLoader__.load({
             const state = data.getSnapshot(), workspaceOf = sessions.getSnapshot().workspaceOf || {};
             const selectedTagId = followTarget(hover.getSnapshot() || filter.getSnapshot());
             for (const row of document.querySelectorAll('[data-row-key^="session:"]')) {
-              // 标题着色看有效标签：自己的，加上所在文件夹手动打的
+              // 有效标签（见 tagsOf）：所在文件夹手动设过就以文件夹为准，否则自己的
               const id = row.getAttribute('data-row-key').slice(8), ids = new Set(tagsOf(state, id, workspaceOf[id]));
+              const tags = state.tags.filter(tag => ids.has(tag.id));
               const selected = selectedTagId && ids.has(selectedTagId) && state.tags.find(tag => tag.id === selectedTagId && showColor(tag));
-              const tag = titleTag(state.tags.filter(tag => ids.has(tag.id)), selectedTagId);
+              const tag = titleTag(tags, selectedTagId);
               const title = row.querySelector(':scope > span:nth-of-type(2)');
+              // 色点：和文件夹行同一个画法、同一个口径（用户 2026-12-18：「维护这个标签应该不管是项目还是会话，一视同仁显示」）——
+              // 有效标签里开着颜色的都画，主标签也画，最多三个，画在标题后面。「标签符号」显示方式下标题不着色，色点照画。
+              const dots = tags.filter(showColor).slice(0, 3);
+              const tint = tag && state.appearance !== 'marks';
               const previous = touched.get(row);
-              if (previous && (previous !== title || !tag || state.appearance === 'marks')) {
+              if (previous && (previous !== title || (!tint && !dots.length))) {
                 clearColor(previous); touched.delete(row);
               }
-              if (title && tag && state.appearance !== 'marks') {
-                title.classList.add('yxsl-title-color');
-                title.style.setProperty('--yxsl-color', tone(tag.color));
-                if (selected && !isWaiting(selected)) {
-                  const [hue, chroma] = rowTint(id);
-                  title.style.setProperty('--yxsl-hue', hue);
-                  title.style.setProperty('--yxsl-chroma', chroma);
-                  title.classList.add('yxsl-title-variant');
-                } else {
-                  title.classList.remove('yxsl-title-variant');
+              if (title && (tint || dots.length)) {
+                title.classList.toggle('yxsl-foldtags', dots.length > 0);
+                title.style.setProperty('--yxsl-ntags', String(dots.length));
+                for (let index = 0; index < 3; index++) title.style.setProperty('--yxsl-t' + (index + 1), dots[index] ? tone(dots[index].color) : 'transparent');
+                if (tint) {
+                  title.classList.add('yxsl-title-color');
+                  title.style.setProperty('--yxsl-color', tone(tag.color));
+                  if (selected && !isWaiting(selected)) {
+                    const [hue, chroma] = rowTint(id);
+                    title.style.setProperty('--yxsl-hue', hue);
+                    title.style.setProperty('--yxsl-chroma', chroma);
+                    title.classList.add('yxsl-title-variant');
+                  } else {
+                    title.classList.remove('yxsl-title-variant');
+                  }
                 }
                 touched.set(row, title);
               }

@@ -599,9 +599,18 @@ async function folderScenario(browser, url) {
   await context.addInitScript(() => { try { localStorage.setItem('youxia-session-labels:tidy', '1'); } catch {} });
   const page = await context.newPage();
   const posted = [];
+  // 1.7.0 那一段要临时改页面看到的数据：只在这个浏览器发出的请求的返回里改，不写宿主，真实标签库不动。
+  // 客户端只认「修订号变大」的快照，所以改写时把修订号往上抬。
+  let override = null;
   await page.route('**/youxia-session-labels/api', async route => {
     const req = route.request();
     if (req.method() === 'POST') posted.push(JSON.parse(req.postData() || '{}').op);
+    if (req.method() === 'GET' && override) {
+      const response = await route.fetch(), data = await response.json();
+      override(data);
+      await route.fulfill({ response, json: data });
+      return;
+    }
     await route.continue();
   });
   page.on('pageerror', error => console.log('PAGE-ERR', String(error).slice(0, 160)));
@@ -762,8 +771,19 @@ async function folderScenario(browser, url) {
     await sleep(1500);
     // 2026-12-18 修过一处判错：这里原来把「带着这个标签的会话」全算进去，不管它可见不可见。按标签看的时候不掺已归档的、
     // 没标题的会话（那是规则），所以只数可见会话——当天「余额插件」里带标签的那个会话被归档了，文件夹照规则藏起来，脚本却判它漏掉
-    const want = new Set(Object.entries(state.assignments || {}).filter(([sessionId, ids]) => ids.includes(tag.id) && visibleIds.has(sessionId)).map(([sessionId]) => state.sessions.workspaceOf?.[sessionId]).filter(Boolean));
-    for (const [ws, folder] of Object.entries(state.folders || {})) if (Array.isArray(folder?.tags) && folder.tags.includes(tag.id)) want.add(ws);
+    // 1.7.0 起「一个会话算不算带某个标签」：所在文件夹手动设过标签（folders 里是数组，空数组也算）就以文件夹为准，否则看会话自己的
+    const follows = (view, ws) => Array.isArray(view.folders?.[ws]?.tags);
+    const wantOf = (view, tagId) => {
+      const out = new Set();
+      for (const [sessionId, ids] of Object.entries(view.assignments || {})) {
+        if (!ids.includes(tagId) || !visibleIds.has(sessionId)) continue;
+        const ws = view.sessions.workspaceOf?.[sessionId];
+        if (ws && !follows(view, ws)) out.add(ws);
+      }
+      for (const [ws, folder] of Object.entries(view.folders || {})) if (Array.isArray(folder?.tags) && folder.tags.includes(tagId)) out.add(ws);
+      return out;
+    };
+    const want = wantOf(state, tag.id);
     const after = (await dom()).filter(row => row.key !== '');
     // shownButUnwanted：显示着、名单里没有的。其中「里面是当前空白新会话」的官方会保留，说得通；说不通的才是真多出来的（extra）
     const shownButUnwanted = after.filter(row => row.shown && want.has(row.key) === false);
@@ -790,6 +810,120 @@ async function folderScenario(browser, url) {
     await sleep(1500);
     const back = (await dom()).filter(row => row.key !== '');
     check('回到「全部」：文件夹全部回来', back.every(row => row.shown), `隐藏着的 ${back.filter(row => !row.shown).length} 个`);
+
+    // ── 1.7.0：文件夹手动设过标签就以文件夹为准，里面的会话跟着文件夹走 ──
+    // 样本：一个「自己带这个标签的可见会话」，所在的文件夹还是自动汇总的。给它所在的文件夹依次换成三种手动设置（只改页面看到的）：
+    //   清空 → 从这个分组出去、算「未打标」；换成别的标签 → 进那个标签、不在这个里；恢复原样 → 回来
+    const candidates = Object.entries(state.assignments || {}).filter(([sessionId, ids]) => ids.includes(tag.id) && visibleIds.has(sessionId)
+      && state.sessions.workspaceOf?.[sessionId] && !follows(state, state.sessions.workspaceOf[sessionId]));
+    // 文件夹收着的时候官方不画里面的会话行。优先挑「会话行此刻画着」的样本，这样连会话一起验；都收着的话只验到文件夹这一层
+    //（2026-12-18 第二轮就栽在这：样本所在的文件夹收着，脚本却去找那一行）
+    const drawnNow = new Set(await page.$$eval('[data-row-key^="session:"]', els => els.map(el => el.getAttribute('data-row-key').slice(8))));
+    const pick = candidates.find(([sessionId]) => drawnNow.has(sessionId)) || candidates[0];
+    let ruleSample = null;
+    const other = (state.tags || []).find(item => item.id !== tag.id && item.name !== '等待中' && item.showInSidebar !== false);
+    if (!pick) mark('文件夹以自己为准（1.7.0）：没验到——带这个标签的可见会话所在的文件夹都是手动的');
+    else {
+      const [pickSession, pickWs] = [pick[0], state.sessions.workspaceOf[pick[0]]];
+      const real = state.folders?.[pickWs] || {};
+      const sessionTitle = (state.sessions.items || []).find(entry => entry.sessionId === pickSession)?.title || pickSession;
+      let stage = 0;
+      override = data => {
+        data.revision = (Number(data.revision) || 0) + stage;
+        if (stage === 1) data.folders = { ...(data.folders || {}), [pickWs]: { ...real, tags: [] } };
+        if (stage === 2 && other) data.folders = { ...(data.folders || {}), [pickWs]: { ...real, tags: [other.id] } };
+      };
+      // 文件夹收起来时官方不画里面的会话行：找不到这一行就是没显示（2026-12-18 第一轮就栽在直接找行上报错）
+      const shown = async key => { const el = await page.$(`[data-row-key="${key}"]`); return el ? el.evaluate(node => node.offsetParent !== null) : false; };
+      const wsShown = () => shown('workspace:' + pickWs), sessionShown = () => shown('session:' + pickSession);
+      const click = async title => { await page.$eval(`.yxsl-railitem[title="${title}"]`, el => el.click()); await sleep(1500); };
+      // 客户端每 5 秒读一次接口：换完设置等它读到再点
+      const settle = async () => { await sleep(7000); };
+      const wroteBefore = posted.length;
+      const who = `${titled(pickWs)} 里的「${sessionTitle}」`;
+      ruleSample = { pickWs, pickSession };
+      const sessionDrawn = drawnNow.has(pickSession);
+      if (!sessionDrawn) mark(`文件夹以自己为准（1.7.0）：样本「${sessionTitle}」所在的文件夹「${titled(pickWs)}」是收着的，会话行没画出来——「进来」的方向只验到文件夹这一层`);
+      // 在视图里 = 文件夹行显示着（它留着，说明里面有命中的会话，或者它自己带着这个标签）；会话行画着的话也要求它显示
+      const inView = async () => (await wsShown()) && (!sessionDrawn || (await sessionShown()));
+      stage = 1; await settle();
+      const view1 = await api();
+      await click(tag.name);
+      const gone = !(await wsShown()) && !(await sessionShown());
+      check('文件夹手动清空标签：里面的会话跟着从这个分组出去（用户 2026-12-18：「拿掉分组了怎么还在分组」）', gone,
+        `${who}${gone ? '已经不在' : '还在'}「${tag.name}」里`);
+      const rows1 = (await dom()).filter(row => row.key !== '');
+      const want1 = wantOf(view1, tag.id);
+      const lost1 = rows1.filter(row => !row.shown && want1.has(row.key));
+      const extra1 = [];
+      for (const row of rows1.filter(row => row.shown && want1.has(row.key) === false)) {
+        const text = await page.evaluate(key => {
+          const all = [...document.querySelectorAll('[data-row-key^="workspace:"], [data-row-key="session:"]')];
+          const start = all.findIndex(el => el.getAttribute('data-row-key') === 'workspace:' + key);
+          const titles = [];
+          for (let i = start + 1; i < all.length && !all[i].getAttribute('data-row-key').startsWith('workspace:'); i++) titles.push(all[i].textContent);
+          return titles.join(' ');
+        }, row.key);
+        if (!/新会话|New Session/.test(text)) extra1.push(nameOf(row.key));
+      }
+      check('清空之后，其余文件夹照规则显示', !lost1.length && !extra1.length,
+        `「${tag.name}」应显示 ${want1.size} 个文件夹；漏掉 ${lost1.map(row => nameOf(row.key)).join(' , ') || '无'}；多出 ${extra1.join(' , ') || '无'}`);
+      await click('未打标');
+      const untaggedNow = await inView();
+      check('清空之后，里面的会话算「未打标」', untaggedNow, `${who}${untaggedNow ? '在' : '不在'}「未打标」里`);
+      if (!other) mark('文件夹手动换成别的标签（1.7.0）：没验到——标签库里没有第二个侧栏标签');
+      else {
+        stage = 2; await settle();
+        await click(other.name);
+        const moved = await inView();
+        check('文件夹手动换成别的标签：里面的会话跟着换过去', moved, `${who}${moved ? '进了' : '不在'}「${other.name}」里`);
+        await click(tag.name);
+        const stayed = (await wsShown()) || (await sessionShown());
+        check('换过之后，原来的分组里不再有它', !stayed, `${who}${stayed ? '还在' : '不在'}「${tag.name}」里`);
+      }
+      stage = 3; await settle();
+      await click(tag.name);
+      const backAgain = await inView();
+      check('文件夹恢复原样（自动汇总）：会话自己的标签回来', backAgain, `${who}${backAgain ? '回到了' : '没回到'}「${tag.name}」里`);
+      await click('全部');
+      check('这一段没有往宿主写任何东西（只在页面的请求里改）', posted.length === wroteBefore, `写入 ${posted.length - wroteBefore} 次`);
+    }
+    // ── 1.7.0：会话行上的色点，和文件夹行同一个画法、同一个口径（用户 2026-12-18：「不管是项目还是会话，一视同仁显示」）──
+    // 把样本文件夹点开（只动这个无头页面里的展开状态，看完点回去），里面每个显示着的会话行，标题后面的点数 = 有效标签里开着颜色的个数（最多三个）
+    if (ruleSample) {
+      const { pickWs } = ruleSample;
+      const folderRow = page.locator(`[data-row-key="workspace:${pickWs}"]`).first();
+      const wasOpen = await folderRow.getAttribute('aria-expanded');
+      if (wasOpen !== 'true') await folderRow.click();
+      await sleep(800);
+      const dotRows = await page.$$eval('[data-row-key^="session:"]', els => els.filter(el => el.offsetParent !== null).map(el => {
+        const title = el.querySelector(':scope > span:nth-of-type(2)');
+        return { key: el.getAttribute('data-row-key').slice(8), dots: title ? Number(title.style.getPropertyValue('--yxsl-ntags') || 0) : -1, marked: title ? title.classList.contains('yxsl-foldtags') : false };
+      }));
+      const fresh = await api();
+      const colored = new Set((fresh.tags || []).filter(item => item.name !== '等待中' && item.showColor !== false).map(item => item.id));
+      const expected = id => {
+        const ws = fresh.sessions.workspaceOf?.[id];
+        const ids = Array.isArray(fresh.folders?.[ws]?.tags) ? fresh.folders[ws].tags : (fresh.assignments?.[id] || []);
+        return Math.min(3, [...new Set(ids)].filter(tag => colored.has(tag)).length);
+      };
+      const titleOfSession = id => (fresh.sessions.items || []).find(entry => entry.sessionId === id)?.title || id;
+      const wrong = dotRows.filter(row => row.dots !== expected(row.key) || row.marked !== (expected(row.key) > 0));
+      const withDots = dotRows.filter(row => row.dots > 0);
+      check('会话行上的色点：和文件夹行同一个口径——有效标签里开着颜色的（进左侧栏的分组、主标签都算）最多三个，画在标题后面', !wrong.length && withDots.some(row => row.key === ruleSample.pickSession),
+        `显示着的会话行 ${dotRows.length} 个，带色点的 ${withDots.length} 个（${withDots.map(row => `「${titleOfSession(row.key)}」${row.dots} 个`).join('、')}）；不对的 ${wrong.slice(0, 3).map(row => `「${titleOfSession(row.key)}」画了 ${row.dots} 个，应为 ${expected(row.key)} 个`).join('，') || '无'}`);
+      // 截图（DSH_E2E_SHOT）：文件夹正点开着，把它和里面的会话行截下来
+      if (process.env.DSH_E2E_SHOT) {
+        await page.mouse.move(900, 600);
+        await sleep(300);
+        const box = await folderRow.boundingBox();
+        if (box) await page.screenshot({ path: join(process.env.DSH_E2E_SHOT, 'session-row-1.png'), clip: { x: Math.max(0, box.x - 36), y: Math.max(0, box.y - 40), width: 460, height: 150 } });
+        mark('已截会话行上的色点 → ' + process.env.DSH_E2E_SHOT);
+      }
+      ruleSample.wasOpen = wasOpen === 'true';
+      if (wasOpen !== 'true') await folderRow.click();
+      await sleep(500);
+    }
   }
 
   const seen = new Set();

@@ -114,7 +114,7 @@ async function boot({ storage = new Map(), view = GROUPED, payload = PAYLOAD, ca
   const clock = clockDate();
   // storage 是 Map：两次 boot 传同一个，就能验证「记在 localStorage 里」的东西跨启动还在
   const localStorage = { getItem: key => (storage.has(key) ? storage.get(key) : null), setItem: (key, value) => storage.set(key, String(value)), removeItem: key => storage.delete(key) };
-  const folderRows = [];
+  const folderRows = [], sessionRows = [];
   const handlers = new Map();
   const notifies = [];
   // 插件往宿主登记的东西：右键菜单（registrations）、菜单里打开的选择器（opens）、发往宿主的写操作（posts）、挂进插槽的组件（registered）
@@ -130,7 +130,7 @@ async function boot({ storage = new Map(), view = GROUPED, payload = PAYLOAD, ca
       createElement: tag => fakeHost(tag),
       head: { append() {}, appendChild() {} }, body: { appendChild() {} },
       querySelector: () => null,
-      querySelectorAll: selector => (selector.startsWith('[data-row-key^="workspace:"]') ? folderRows : []),
+      querySelectorAll: selector => (selector.startsWith('[data-row-key^="workspace:"]') ? folderRows : selector.startsWith('[data-row-key^="session:"]') ? sessionRows : []),
       addEventListener: (type, fn, capture) => handlers.set(type + (capture ? ':capture' : ''), fn),
       removeEventListener: (type, _fn, capture) => handlers.delete(type + (capture ? ':capture' : '')),
     },
@@ -252,6 +252,15 @@ async function boot({ storage = new Map(), view = GROUPED, payload = PAYLOAD, ca
     view: () => state,
     setView: next => bound.store.set(next),
     addRow: (key, attrs) => { const row = fakeRow(key, attrs); folderRows.push(row); return row; },
+    // 会话行（官方 DOM：span:nth-of-type(2) 是标题）。fakeRow 的 querySelector 不管选什么都给回标题，和会话行的找法对得上
+    addSession: sessionId => { const row = fakeRow('session:' + sessionId); sessionRows.push(row); return row; },
+    // 按给定的属性画一个挂进插槽的组件（比如会话行尾的 Marks 要的是 { sessionId }）
+    paintProps: (name, props) => {
+      const component = registered.get(name);
+      assert.ok(component, '没有挂进插槽：' + name);
+      React.__enter(component);
+      return render(component(props));
+    },
     // 文件夹行的右键菜单此刻有哪些项：[{ id, label, disabled, run }]
     folderMenu: (workspaceId, displayTitle = workspaceId) => {
       const menu = registrations.find(item => item.target === 'workspace');
@@ -598,7 +607,7 @@ test('文件夹雪藏摊到里面的会话上：单列表里会话沉到「雪�
   assert.equal(app.rail(tree, '全部').props['aria-label'], '全部，正在运行 0/3（0%），已雪藏 1 条不计入');
 });
 
-test('文件夹手动打的标签算整个文件夹的：筛选时文件夹留下、里面的会话都显示；自动汇总的文件夹只按会话自己的标签筛', async () => {
+test('文件夹手动打过标签就以文件夹为准：里面的会话跟着文件夹走；自动汇总的文件夹只按会话自己的标签筛', async () => {
   // w-idle 手动打上「维护」（里面的 s-idle 自己没有）；w-run 自动汇总（里面的 s-run 自己带「维护」）；w-pin 自动汇总、里面没有带标签的会话
   const app = await boot({ catalog: VISIBLE, payload: { ...PAYLOAD, folders: { 'w-idle': { tags: ['t-maint'] } } } });
   let tree = app.draw();
@@ -615,13 +624,43 @@ test('文件夹手动打的标签算整个文件夹的：筛选时文件夹留�
   tree = app.draw();
   assert.equal(sorted(app.props().useSessions(value => value.ids)), 's-hold,s-pin', '只有自己没标签、文件夹也没手动打标的会话留下');
   assert.ok((app.hideRule(tree) ?? '').includes('[data-row-key="workspace:w-idle"]'));
-  // 手动设成「一个都不要」的文件夹：里面的会话只按自己的标签算
-  const bare = await boot({ payload: { ...PAYLOAD, assignments: { ...PAYLOAD.assignments, 's-idle': ['t-maint'] }, folders: { 'w-idle': { tags: [] } } } });
+
+  // 用户 2026-12-18：「异步算法我已经拿掉分组了怎么还在分组」。文件夹手动清空了标签，里面的会话自己还带着——
+  // 以文件夹为准：这个会话算没有标签，文件夹从那个分组里出去（1.6.0 及以前是「自己的 + 文件夹的」并集，所以拿不掉）
+  const bare = await boot({ catalog: VISIBLE, payload: { ...PAYLOAD, assignments: { ...PAYLOAD.assignments, 's-idle': ['t-maint'] }, folders: { 'w-idle': { tags: [] } } } });
   tree = bare.draw();
+  assert.equal(bare.rail(tree, '维护').props['aria-label'], '维护，正在运行 0/1（0%），已雪藏 1 条不计入', '统计里 s-idle 跟着文件夹算没有标签');
   bare.rail(tree, '维护').props.onClick();
   tree = bare.draw();
-  assert.equal(sorted(bare.props().useSessions(value => value.ids)), 's-idle,s-run', '文件夹手动去掉的标签不从会话上摘掉');
-  assert.ok(!(bare.hideRule(tree) ?? '').includes('workspace:w-idle'), '里面有命中的会话，文件夹留下');
+  assert.equal(sorted(bare.props().useSessions(value => value.ids)), 's-run', '文件夹上拿掉的标签，里面的会话跟着出去');
+  assert.ok((bare.hideRule(tree) ?? '').includes('[data-row-key="workspace:w-idle"]'), '文件夹「异步算法」从「维护」里出去');
+  bare.rail(tree, '未打标').props.onClick();
+  tree = bare.draw();
+  assert.equal(sorted(bare.props().useSessions(value => value.ids)), 's-hold,s-idle,s-pin', '这个会话算未打标');
+  assert.ok(!(bare.hideRule(tree) ?? '').includes('[data-row-key="workspace:w-idle"]'), '文件夹在「未打标」里出现');
+
+  // 文件夹手动换成别的标签：里面的会话跟着换过去，自己原来的标签不生效；会话的标签选择器里说明「以文件夹为准」
+  const tags = [...PAYLOAD.tags, { id: 't-other', name: '分组', color: '#60A5FA', icon: '📁', showInSidebar: true, showColor: true }];
+  const swapped = await boot({ catalog: { ...VISIBLE, workspaces: { 'w-run': { title: '在跑的文件夹' } } }, payload: { ...PAYLOAD, tags, folders: { 'w-run': { tags: ['t-other'] } } } });
+  tree = swapped.draw();
+  swapped.rail(tree, '维护').props.onClick();
+  tree = swapped.draw();
+  assert.equal(sorted(swapped.props().useSessions(value => value.ids)), '', 's-run 自己的「维护」不生效');
+  swapped.rail(tree, '分组').props.onClick();
+  tree = swapped.draw();
+  assert.equal(sorted(swapped.props().useSessions(value => value.ids)), 's-run', '跟着文件夹进了「分组」');
+  const picker = swapped.paint('contextMenu.content:' + NS, { sessionId: 's-run', displayTitle: '在跑的会话' });
+  assert.ok(JSON.stringify(picker).includes('以所在文件夹「在跑的文件夹」为准'), '会话的标签选择器里说明它跟着文件夹走');
+  assert.ok(JSON.stringify(picker).includes('改回「自动汇总」后才生效'), '并说明这里改的暂时不生效');
+
+  // 改回自动汇总（folders 里不再是数组）：会话自己的标签回来。数据一直都在，收着的标签没被改
+  const kept = { ...PAYLOAD.assignments, 's-idle': ['t-maint'] };
+  const back = await boot({ catalog: VISIBLE, payload: { ...PAYLOAD, assignments: kept, folders: { 'w-idle': {} } } });
+  tree = back.draw();
+  back.rail(tree, '维护').props.onClick();
+  tree = back.draw();
+  assert.equal(sorted(back.props().useSessions(value => value.ids)), 's-idle,s-run', '改回自动汇总后，会话自己的标签回来');
+  assert.equal(json(kept['s-idle']), json(['t-maint']), '收着的标签没被改');
 });
 
 test('文件夹右键菜单：标签、置顶 / 取消置顶、解除雪藏（只在雪藏时出现）；宿主半边还是旧版时一项都不出', async () => {
@@ -727,6 +766,45 @@ test('文件夹行上的标签：文件夹图标和标题按主标签着色、�
     assert.equal(rows[id].props.has('--yxsl-color'), false);
     assert.equal(app.icons(rows[id]), null);
   }
+});
+
+test('会话行上的标签色点：和文件夹行同一个画法、同一个口径——有效标签里开着颜色的都画（进左侧栏的分组、主标签也画），最多三个，画在标题后面；行尾不再重复画', async () => {
+  // 用户 2026-12-18：「维护这个标签应该不管是项目还是会话，一视同仁显示」。
+  // s-run 在自动汇总的 w-run 里，自己带「维护」（进左侧栏的分组，开着颜色）；s-idle 在手动的 w-idle 里（文件夹带「紧急」，自己没有）；
+  // s-pin 自己带「紧急」和一个关了颜色的分组；s-hold 没有标签
+  const tags = [
+    { id: 't-maint', name: '维护', color: '#60A5FA', icon: '🔧', showInSidebar: true, showColor: true },
+    { id: 't-red', name: '紧急', color: '#FF3B30', icon: '', showInSidebar: false, showColor: true },
+    { id: 't-plain', name: '无色分组', color: '#F87171', icon: '', showInSidebar: true, showColor: false },
+  ];
+  const payload = { ...PAYLOAD, tags, appearance: 'tint', assignments: { 's-run': ['t-maint'], 's-pin': ['t-plain', 't-red'] }, folders: { 'w-idle': { tags: ['t-red'] } } };
+  const app = await boot({ payload });
+  const rows = Object.fromEntries(['s-run', 's-idle', 's-pin', 's-hold'].map(id => [id, app.addSession(id)]));
+  app.draw();
+  assert.ok(rows['s-run'].title.classes.has('yxsl-foldtags'), '自己带的「维护」是分组，照样画点');
+  assert.equal(rows['s-run'].title.props.get('--yxsl-ntags'), '1', '主标签也画，所以是 1 个');
+  assert.equal(rows['s-run'].title.props.get('--yxsl-t1'), '#60A5FA');
+  assert.equal(rows['s-run'].title.props.get('--yxsl-t2'), 'transparent');
+  assert.ok(rows['s-run'].title.classes.has('yxsl-title-color'), '标题照旧按主标签着色');
+  assert.equal(rows['s-run'].title.props.get('--yxsl-color'), '#60A5FA');
+  assert.equal(rows['s-idle'].title.props.get('--yxsl-ntags'), '1', '跟着所在文件夹的标签画');
+  assert.equal(rows['s-idle'].title.props.get('--yxsl-t1'), '#FF3B30');
+  assert.equal(rows['s-pin'].title.props.get('--yxsl-ntags'), '1', '关了颜色的不画点');
+  assert.equal(rows['s-pin'].title.props.get('--yxsl-t1'), '#FF3B30');
+  assert.equal(rows['s-pin'].title.props.get('--yxsl-color'), '#FF3B30', '主标签是有效标签里第一个开着颜色的');
+  for (const key of ['--yxsl-ntags', '--yxsl-t1', '--yxsl-color']) assert.equal(rows['s-hold'].title.props.has(key), false, '没有标签的会话什么都不写 ' + key);
+  assert.equal(rows['s-hold'].title.classes.has('yxsl-foldtags'), false);
+  // 行尾（官方插槽里的 Marks）不再画标签点，只剩雪藏的胶囊
+  assert.equal(app.paintProps('sidebar.session.row.trailing:', { sessionId: 's-run' }), null, '没有雪藏就什么都不画');
+  const held = JSON.stringify(app.paintProps('sidebar.session.row.trailing:', { sessionId: 's-hold' }));
+  assert.ok(held.includes('yxsl-snooze'), '雪藏的胶囊照旧');
+  assert.equal(held.includes('yxsl-marks'), false, '标签点不在行尾重复画');
+  // 显示方式是「标签符号」：标题不着色，色点照画
+  const marks = await boot({ payload: { ...payload, appearance: 'marks' } });
+  const row = marks.addSession('s-run');
+  marks.draw();
+  assert.equal(row.title.props.get('--yxsl-ntags'), '1');
+  assert.equal(row.title.classes.has('yxsl-title-color'), false);
 });
 
 // ── 状态入口（1.5.0）：等我 / 在跑 / 无任务 ─────────────────────────────────────────────

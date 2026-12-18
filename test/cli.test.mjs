@@ -58,6 +58,26 @@ test('find 的输出：标签写成名字，带雪藏到几点', () => {
   assert.deepEqual(formatRows(rows), ['a · 学英语 · 1小时前 · 等待中 · 雪藏到 17:00', 'b · 乙 · 0分钟前']);
 });
 
+test('find 的输出：所在文件夹手动维护标签时，标签按文件夹的写，会话自己的另列一行说明（v1.7.0，和侧栏同一条规则）', () => {
+  const W1 = 'w-manual-empty', W2 = 'w-manual-other';
+  const state = { tags: [{ id: 't1', name: '维护' }, { id: 't2', name: '分组' }], assignments: { a: ['t1'], b: ['t1'], c: [], d: ['t1'] },
+    folders: { [W1]: { tags: [] }, [W2]: { tags: ['t2'] } }, sessions: { workspaceOf: { a: W1, b: W2, c: W2, d: 'w-auto' } } };
+  const rows = sessionRows(state, [
+    { sessionId: 'a', title: '调参大系统', updatedAt: Date.now() }, { sessionId: 'b', title: '乙', updatedAt: Date.now() },
+    { sessionId: 'c', title: '丙', updatedAt: Date.now() }, { sessionId: 'd', title: '丁', updatedAt: Date.now() },
+  ]);
+  assert.deepEqual(rows.map(row => [row.sessionId, row.tags, row.ownTags]), [
+    ['a', [], ['维护']],        // 文件夹手动清空：这个会话算没有标签（用户 2026-12-18：「拿掉分组了怎么还在分组」）
+    ['b', ['分组'], ['维护']],  // 跟着文件夹换了分组，自己的「维护」收着
+    ['c', ['分组'], []],        // 自己没有标签，跟着文件夹的
+    ['d', ['维护'], undefined], // 文件夹自动汇总：就是自己的，不另列
+  ]);
+  const text = formatRows(rows);
+  assert.equal(text[0], 'a · 调参大系统 · 0分钟前 · 自己的标签 维护 暂不生效（所在文件夹手动维护标签）');
+  assert.equal(text[1], 'b · 乙 · 0分钟前 · 分组 · 自己的标签 维护 暂不生效（所在文件夹手动维护标签）');
+  assert.equal(text[3], 'd · 丁 · 0分钟前 · 维护');
+});
+
 // ── 文件夹（工作区）：认文件夹、每个文件夹一行、find 里带文件夹摊下来的雪藏（v1.4.0）──────────
 const WS1 = 'ws-11111111-1111-4111-8111-111111111111', WS2 = 'ws-22222222-2222-4222-8222-222222222222';
 const SESSIONS = {

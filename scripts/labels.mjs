@@ -15,7 +15,8 @@
  *
  * 文件夹（工作区）和会话同一套逻辑。文件夹写 id、名字或路径都行（路径尾巴相等即可）：
  *   node scripts/labels.mjs tag|untag --folder <文件夹> <标签名> [标签名...]
- *         文件夹的标签默认是里面会话标签的并集（自动汇总）；改一下就改成手动的，之后不再跟着会话变。
+ *         文件夹的标签默认是里面会话标签的并集（自动汇总）；改一下就改成手动的，之后以文件夹为准：里面的会话跟着文件夹走
+ *         （会话自己的标签收着不删，改回自动汇总才回来；清空也是手动 = 整个文件夹都算没有标签）。
  *   node scripts/labels.mjs autotags <文件夹>                 改回自动汇总
  *   node scripts/labels.mjs snooze --folder <文件夹> [<时间>] [--note 原因]   整个文件夹雪藏，里面的会话都算雪藏
  *   node scripts/labels.mjs unsnooze --folder <文件夹>
@@ -119,7 +120,7 @@ async function main() {
       const current = folderTagsNow(state, folder.workspaceId);
       const next = [...new Set(names.map(name => byName(state, name).id).reduce((ids, id) => cmd === 'tag' ? (ids.includes(id) ? ids : [...ids, id]) : ids.filter(item => item !== id), current))];
       state = await call('POST', { op: 'folderTags', workspaceId: folder.workspaceId, tagIds: next });
-      console.log((cmd === 'tag' ? '已给文件夹打标 ' : '已取消文件夹标签 ') + folder.title + ' <- ' + names.join('、') + '（现在是手动维护，不再跟着会话变；要改回自动汇总用 autotags）');
+      console.log((cmd === 'tag' ? '已给文件夹打标 ' : '已取消文件夹标签 ') + folder.title + ' <- ' + names.join('、') + '（现在是手动维护，里面的会话以文件夹为准；要改回自动汇总用 autotags）');
       return;
     }
     const sessionId = sid(target);
