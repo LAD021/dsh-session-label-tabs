@@ -396,23 +396,62 @@ window.__ModuleLoader__.load({
     function protectOrder(actions, f) {
       return !filterActive(f) ? actions : { ...actions, syncSessionOrders() {}, setSessionOrder() {} };
     }
+    // 文件夹行上的图标（14×14 的线框图，颜色跟文字走）。和左侧入口条上的记号是同一套形状：「等你」两竖、「在跑」一环。
+    const foldGlyph = inner => `<svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${inner}</svg>`;
+    const FOLD_GLYPHS = {
+      count: foldGlyph('<path d="M2.4 2.5h9.2a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1H7l-3 2.5V9.5H2.4a1 1 0 0 1-1-1v-5a1 1 0 0 1 1-1z"/>'),
+      wait: foldGlyph('<path d="M5 3.4v7.2M9 3.4v7.2"/>'),
+      run: foldGlyph('<circle cx="7" cy="7" r="4.9" stroke-dasharray="9 21" class="yxsl-fspin"/>'),
+      sched: foldGlyph('<circle cx="7" cy="7" r="4.9"/><path d="M7 4.1V7l1.9 1.4"/>'),
+      goal: foldGlyph('<circle cx="7" cy="7" r="4.9"/><circle cx="7" cy="7" r="1.8" fill="currentColor" stroke="none"/>'),
+      held: foldGlyph('<path d="M8.2 2.1a4.7 4.7 0 0 0 5.7 5.7 5.3 5.3 0 1 1-5.7-5.7z"/>'),
+      // 图钉用 24 格的原图（线条粗细和别的小图对得上）
+      pin: `<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7h1a2 2 0 0 0 0-4H8a2 2 0 0 0 0 4h1z"/></svg>`,
+    };
     /**
-     * 文件夹行上的状态文字和配色（纯函数，便于测试）。
-     * @param entry { total, running, waiting, held } 这个文件夹里可见会话的统计；没有会话时返回空文字
-     * @param own   文件夹自己被雪藏时 { until }：写在最前面、带着解锁时间，在跑 / 等你的不再列
-     * @returns { text, state }，state 是 running / waiting / held / idle
+     * 文件夹行上画哪些图标（纯函数，便于测试）。
+     * 用户 2026-12-18：「工作区内含几个会话，有没有在跑的，定时的，目标的，你用图标。而颜色留给标签。」
+     * 所以行上没有状态文字、也不按状态上色，只有一排中性色的小图标。一个图标就是「有」，多于一个才带数字。
+     * @param entry { total, running, waiting, held, scheduled, goal, pinned } 这个文件夹里可见会话的统计
+     * @param own   文件夹自己被雪藏时 { until }：排最前面的雪藏图标，提示里带解锁时间
+     * @returns [{ kind, n, label }]，kind 是 held / count / wait / run / sched / goal / pin；空文件夹、什么都没有时是 []
      */
-    function folderSummary(entry, own) {
+    function folderMarks(entry, own) {
+      const marks = [], total = entry?.total || 0;
       if (own?.until) {
         const { day, time } = unlockParts(own.until);
-        return { text: '雪藏 · ' + day + time + (isForever(own.until) ? '' : ' 解锁'), state: 'held' };
+        marks.push({ kind: 'held', n: 0, label: '雪藏 · ' + day + time + (isForever(own.until) ? '' : ' 解锁') });
       }
-      if (!entry || !entry.total) return { text: '', state: 'idle' };
-      const parts = [];
-      if (entry.waiting) parts.push('等你 ' + entry.waiting);
-      if (entry.running) parts.push('在跑 ' + entry.running + '/' + entry.total);
-      if (!parts.length && entry.held === entry.total) parts.push('全部雪藏');
-      return { text: parts.join(' · '), state: entry.running ? 'running' : entry.waiting ? 'waiting' : 'idle' };
+      if (total) marks.push({ kind: 'count', n: total, label: total + ' 个会话' });
+      if (entry?.waiting) marks.push({ kind: 'wait', n: entry.waiting, label: '等你处理 ' + entry.waiting + ' 个' });
+      if (entry?.running) marks.push({ kind: 'run', n: entry.running, label: entry.running + ' 个在跑' });
+      if (entry?.scheduled) marks.push({ kind: 'sched', n: entry.scheduled, label: entry.scheduled + ' 个定时任务' });
+      if (entry?.goal) marks.push({ kind: 'goal', n: entry.goal, label: entry.goal + ' 个带目标的会话' });
+      if (total && !entry.waiting && !entry.running && entry.held === total && !own?.until) marks.push({ kind: 'held', n: 0, label: '全部雪藏' });
+      if (entry?.pinned) marks.push({ kind: 'pin', n: 0, label: '已置顶' });
+      return marks;
+    }
+    /** 图标组的页面内容：每个图标一个小格子，数字跟在图标后面。内容只有这里写死的图形和数字，没有用户文字。 */
+    function foldIconsHtml(marks) {
+      return marks.map(mark => `<span class="yxsl-ficon">${FOLD_GLYPHS[mark.kind]}${mark.kind === 'count' || mark.n > 1 ? `<i>${mark.n}</i>` : ''}</span>`).join('');
+    }
+    /**
+     * 定时任务目录里还在生效的任务，压成统计用的两份：投递到现有会话的（会话 id 集合）、
+     * 每次投递都新建会话的（新建在哪个目录）。后者不属于任何一个会话，只看目录——那个文件夹也算「有定时」。
+     * 暂停的、已结束的不算（和官方会话行上的定时记号同一个口径）。
+     */
+    function scheduleOf(records) {
+      const sessions = new Set(), folders = new Set();
+      for (const record of Array.isArray(records) ? records : []) {
+        if (record?.status !== 'active' || !record?.target) continue;
+        if (record.target.kind === 'session') { if (record.target.sessionId) sessions.add(record.target.sessionId); }
+        else if (record.target.create?.cwd) folders.add(folderPathKey(record.target.create.cwd));
+      }
+      return { sessions, folders: [...folders].sort() };
+    }
+    /** 工作区目录的统一写法（反斜杠、大小写、结尾的斜杠都不算差别），用来对上定时任务里「新建在哪个目录」 */
+    function folderPathKey(path) {
+      return String(path || '').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
     }
     /** 把指定的文件夹行藏起来的样式规则。keys 是官方的分组键（工作区 id）。 */
     function folderHideRule(keys) {
@@ -548,20 +587,28 @@ window.__ModuleLoader__.load({
 .yxsl-railflyname{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis}
 .yxsl-railcount{font-size:11px;opacity:.5;font-variant-numeric:tabular-nums}
 .yxsl-shellbody{flex:1 1 auto;min-width:0;min-height:0;height:100%;display:flex;flex-direction:column;overflow:hidden}
-.yxsl-shell [data-row-key^="workspace:"][data-yxsl-fold]::after{content:attr(data-yxsl-fold);flex:none;padding-inline-start:6px;font-size:11px;line-height:16px;font-variant-numeric:tabular-nums;white-space:nowrap;color:var(--dsw-alias-label-tertiary,#888)}
-.yxsl-shell [data-row-key^="workspace:"][data-yxsl-foldstate="running"]::after,.yxsl-shell [data-row-key^="workspace:"][data-yxsl-foldstate="running"]>span:first-child{color:light-dark(#087C80,#54D8D1)}
-.yxsl-shell [data-row-key^="workspace:"][data-yxsl-foldstate="waiting"]::after{color:light-dark(#9A5B00,#FBBF56)}
-.yxsl-shell [data-row-key^="workspace:"][data-yxsl-foldstate="held"]::after{color:var(--dsw-alias-label-tertiary,#8e8e93)}
-.yxsl-shell [data-row-key^="workspace:"][data-yxsl-foldstate="held"]>span:first-child{opacity:.55}
-/* 文件夹自己置顶：状态文字前面一个图钉（没有状态文字时也显示）；有效标签：标题后面最多三个色点 */
-.yxsl-shell [data-row-key^="workspace:"][data-yxsl-foldpin]::after{content:'📌 ' attr(data-yxsl-fold);padding-inline-start:4px}
+/* 文件夹行上的图标组（1.6.0）：会话数、等你、在跑、定时、目标、雪藏、置顶。一律中性色，不按状态上色
+   （用户 2026-12-18：「工作区内含几个会话，有没有在跑的，定时的，目标的，你用图标。而颜色留给标签」）。
+   这一小块是自己插进行里的节点，放在右端操作按钮前面；鼠标停上去出一行完整的文字说明。 */
+.yxsl-ficons{flex:none;display:inline-flex;align-items:center;gap:4px;height:20px;padding-inline-start:8px;color:var(--dsw-alias-label-secondary,#666);white-space:nowrap}
+.yxsl-ficon{display:inline-flex;align-items:center;gap:1px;line-height:1}
+.yxsl-ficon svg{display:block}
+.yxsl-ficon i{font-style:normal;font-size:10.5px;line-height:1;font-variant-numeric:tabular-nums;color:var(--dsw-alias-label-tertiary,#888)}
+.yxsl-ficons .yxsl-fspin{transform-origin:50% 50%;animation:yxsl-orbit 3.6s linear infinite}
+@media (prefers-reduced-motion: reduce){.yxsl-ficons .yxsl-fspin{animation:none}}
+/* 文件夹图标跟主标签的颜色（用户 2026-12-18：「图标跟标签色」）。鼠标移上去，官方把文件夹图标换成展开箭头，箭头用同一个颜色。
+   官方原来用主题色标出「当前会话所在的文件夹」；有标签色的行改用加粗 + 同色淡填充来标，颜色只留给标签。 */
+.yxsl-shell [data-row-key^="workspace:"].yxsl-foldcolor>span:first-child,.yxsl-shell [data-row-key^="workspace:"].yxsl-foldcolor>span:nth-child(2){color:var(--yxsl-color)}
+.yxsl-shell [data-row-key^="workspace:"].yxsl-foldcolor>span:first-child[class*="folderActive"] svg{stroke-width:1.5}
+.yxsl-shell [data-row-key^="workspace:"].yxsl-foldcolor>span:first-child[class*="folderActive"] svg path:first-child{fill:color-mix(in srgb,currentColor 22%,transparent)}
+/* 有效标签：标题后面最多三个色点 */
 .yxsl-foldtags{position:relative;padding-inline-end:calc(var(--yxsl-ntags,0)*9px + 2px)}
 .yxsl-foldtags::after{content:'';position:absolute;inset-inline-end:2px;top:50%;width:calc(var(--yxsl-ntags,0)*9px);height:6px;transform:translateY(-50%);pointer-events:none;background:radial-gradient(circle 3px at 3px 50%,var(--yxsl-t1,transparent) 98%,transparent),radial-gradient(circle 3px at 12px 50%,var(--yxsl-t2,transparent) 98%,transparent),radial-gradient(circle 3px at 21px 50%,var(--yxsl-t3,transparent) 98%,transparent);background-repeat:no-repeat}
 `;
     return {
       // Exposed pure helpers permit regression tests without a browser or private APIs.
       matches, sessionMatches, statusOf, filterActive, filterSnapshot, protectOrder, filterSearch, sessionRows, followTarget, newSessions, autoTagPlan, DEFAULT_TAG, autoTags, rankSessions, rankPinned, runningIds, RUNNING_GRACE_MS, activeSnoozes, nextUnlock, unlockParts, unlockLabel, countable,
-      sessionBand, rankFolders, folderSummary, folderHideRule, folderParents, hiddenFoldersOf,
+      sessionBand, rankFolders, folderMarks, foldIconsHtml, scheduleOf, folderPathKey, folderHideRule, folderParents, hiddenFoldersOf,
       folderState, folderHeldUntil, folderManualTags, withFolderSnoozes, effectiveSnoozes, folderTagIds, sessionTagIds, tagsOf, foldersSupported,
       inject: ['slots', 'contextMenus', 'uiWorkspace'],
       apply(ctx) {
@@ -578,8 +625,11 @@ window.__ModuleLoader__.load({
         const tidy = source(false);
         // 文件夹优先：侧栏按文件夹（工作区）分组时，文件夹行和会话走同一套状态、筛选、排序。默认开（用户 2026-12-17：「一切都以文件夹为主」「把会话和文件夹用同样的逻辑来管理」）。
         const folder = source(true);
-        // 每个文件夹的统计（工作区 id → { total, running, waiting, held, shown, attention }），适配层算好放进来，扫 DOM 画到文件夹行上。
+        // 每个文件夹的统计（工作区 id → { total, running, waiting, held, scheduled, goal, shown, attention }），适配层算好放进来，扫 DOM 画到文件夹行上。
         const folders = source({});
+        // 生效中的定时任务（投递到哪些会话、在哪些目录里新建会话）。来源是官方「定时」插件的目录接口，变化时官方会广播 schedule/changed；
+        // 拿不到这个能力、或读失败，就当没有（图标不画），不影响别的。
+        const schedule = source({ ready: false, sessions: new Set(), folders: [] });
         // 这一页里用户手动点开 / 点收过的文件夹，和「是自己自动展开的」那些：自动展开只收自己展开的，不碰用户动过的。
         const userToggled = new Set(), autoOpened = new Set();
         const updateUI = patch => {
@@ -1230,7 +1280,8 @@ window.__ModuleLoader__.load({
                 // 贴左边缘的一列图标 + 悬停弹出的名字浮层：
                 // 鼠标划到哪个名字，会话列表就临时切到那个标签；点一下才定下来。
                 // 左侧栏的三个状态入口。「等我」和会话行上等用户处理的角标是同一个记号（两竖）；「在跑」是转圈的那一环；
-                // 「无任务」是一个虚线空圈。颜色和文件夹行上的状态文字一致。「无任务」只对文件夹有意义，按工作区分组时才出现。
+                // 「无任务」是一个虚线空圈。颜色沿用行上转圈（青）/ 角标（琥珀）那两个记号色；文件夹行上的状态从 1.6.0 起只用图标、不上色。
+                // 「无任务」只对文件夹有意义，按工作区分组时才出现。
                 const statusGlyph = path => h('svg', { width: 14, height: 14, viewBox: '0 0 14 14', fill: 'none', stroke: 'currentColor', strokeWidth: 1.6, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true }, path);
                 const STATUS_ENTRIES = [
                   { key: '__waiting', name: '等我', status: 'waiting', tint: 'light-dark(#9A5B00,#FBBF56)', glyph: statusGlyph(h('path', { d: 'M5 3.6v6.8M9 3.6v6.8' })) },
@@ -1547,23 +1598,37 @@ window.__ModuleLoader__.load({
                     selector(rankedWorkspaces), [rankedWorkspaces]);
                   // ── 文件夹优先：每个文件夹里有多少可见会话、几个在跑、几个等用户处理 ──────────────
                   const activeKey = JSON.stringify(active);
+                  // 生效中的定时任务（官方「定时」插件的目录，变化时才换新对象）
+                  const scheduled = useSource(schedule);
                   const folderStats = React.useMemo(() => {
                     if (!folderOn || !grouped) return {};
                     const held = activeSnoozes(snoozes), stats = {}, members = {};
                     for (const item of catalog.items) {
                       const key = workspaceOf[item.sessionId];
                       if (typeof key !== 'string' || key === '') continue;
-                      const entry = stats[key] || (stats[key] = { total: 0, running: 0, waiting: 0, held: 0, shown: 0, hit: false, attention: false, until: 0, pinned: false, manual: false, tags: [] });
+                      const entry = stats[key] || (stats[key] = { total: 0, running: 0, waiting: 0, held: 0, scheduled: 0, goal: 0, shown: 0, hit: false, attention: false, until: 0, pinned: false, manual: false, tags: [] });
                       (members[key] || (members[key] = [])).push(item.sessionId);
                       entry.total++;
                       if (running.has(item.sessionId)) entry.running++;
                       if (pending.has(item.sessionId)) entry.waiting++;
                       if (held.has(item.sessionId)) entry.held++;
+                      // 定时：生效中的任务投递到这个会话。目标：会话上挂着没跑完的目标（官方的 goal 字段，阶段不是 complete）
+                      if (scheduled.sessions.has(item.sessionId)) entry.scheduled++;
+                      const goal = rawSnapshot?.byId[item.sessionId]?.projectionValues?.goal;
+                      if (goal?.goal?.phase && goal.goal.phase !== 'complete') entry.goal++;
                       if (sessionMatches(state, item.sessionId, active, key, { running, pending })) entry.shown++;
                     }
                     // 没有可见会话的文件夹平时不统计；自己带状态（置顶、雪藏、手动标签）时要有一行，行上才画得出来
-                    const blank = () => ({ total: 0, running: 0, waiting: 0, held: 0, shown: 0, hit: false, attention: false, until: 0, pinned: false, manual: false, tags: [] });
+                    const blank = () => ({ total: 0, running: 0, waiting: 0, held: 0, scheduled: 0, goal: 0, shown: 0, hit: false, attention: false, until: 0, pinned: false, manual: false, tags: [] });
                     for (const item of rawWorkspaces?.items || []) if (!stats[item.workspaceId] && folderState(state.folders, item.workspaceId)) stats[item.workspaceId] = blank();
+                    // 每次投递都新建会话的定时任务：算在它新建的那个目录对应的工作区头上；那个文件夹就算还没有会话也要有一行
+                    if (scheduled.folders.length) {
+                      const byPath = new Map((rawWorkspaces?.items || []).filter(item => item.path).map(item => [folderPathKey(item.path), item.workspaceId]));
+                      for (const path of scheduled.folders) {
+                        const key = byPath.get(path);
+                        if (key) (stats[key] || (stats[key] = blank())).scheduled++;
+                      }
+                    }
                     for (const [key, entry] of Object.entries(stats)) {
                       // 文件夹自己那一层：雪藏、置顶、标签（手动设的，或里面会话标签的并集）
                       entry.until = folderHeldUntil(state.folders, key, ran);
@@ -1579,7 +1644,7 @@ window.__ModuleLoader__.load({
                       entry.attention = !entry.until && (entry.running > 0 || entry.waiting > 0);
                     }
                     return stats;
-                  }, [folderOn, grouped, catalog.items, workspaceOf, runningKey, pendingKey, activeKey, state.tags, state.assignments, state.snoozes, state.folders, rawWorkspaces]);
+                  }, [folderOn, grouped, catalog.items, workspaceOf, runningKey, pendingKey, activeKey, state.tags, state.assignments, state.snoozes, state.folders, rawWorkspaces, rawSnapshot, scheduled]);
                   React.useEffect(() => { folders.set(folderStats); }, [folderStats]);
                   // 点了标签页签（或悬停预览）时，自己和后代里都没有命中会话的文件夹不显示。
                   // 文件夹自己的有效标签命中了筛选（hit）也算留下：它的会话按各自的有效标签筛（手动打在文件夹上的，里面的会话都算带上）。
@@ -1662,6 +1727,27 @@ window.__ModuleLoader__.load({
           };
         });
 
+        // 定时任务目录（1.6.0）：一上来读一次，之后官方每广播一次 schedule/changed（新建、修改、删除、到点投递）再读一次。
+        // 只读，不改任何任务。读失败时保持上一次的结果，图标不会闪。
+        // 这是个可选的依赖。框架（cordis）规定：没在依赖表里声明的服务不能直接取——写 ctx.remote 会抛「cannot get property
+        // “remote” without inject」，整个插件这一半就起不来（2026-12-18 端到端抓到，没进线上）。又不能把它写成必需的：
+        // 没有「定时」插件时，标签插件别的功能照常要用。所以用 ctx.inject：这两个服务就绪了才跑这一段，没有就不跑。官方也是这个写法。
+        ctx.inject(['remote', 'remote.schedule'], scope => {
+          let serial = 0, key = '';
+          const load = async () => {
+            const mine = ++serial;
+            let result;
+            try { result = await scope.remote.schedule.catalog(); } catch { return; }
+            if (!alive || mine !== serial || !result?.ok) return;
+            const next = scheduleOf(result.value), nextKey = JSON.stringify([[...next.sessions].sort(), next.folders]);
+            if (nextKey === key) return;
+            key = nextKey;
+            schedule.set({ ready: true, sessions: next.sessions, folders: next.folders });
+          };
+          void load();
+          return scope.remote.$on('schedule/changed', load);
+        });
+
         ctx.effect(() => {
           const style = document.createElement('style'); style.textContent = css; document.head.append(style);
           let queued = false;
@@ -1676,6 +1762,8 @@ window.__ModuleLoader__.load({
             title.classList.remove('yxsl-foldtags', 'yxsl-title-color');
             for (const key of ['--yxsl-ntags', '--yxsl-t1', '--yxsl-t2', '--yxsl-t3', '--yxsl-color']) title.style.removeProperty(key);
           };
+          // 插进行里的图标组：文件夹行 → { node, text }（text 是上一次写进去的说明文字，没变就不重画）。
+          const foldIcons = new WeakMap();
           // 文件夹行里的标题元素（官方 Rows.tsx：span.slot.folder、span.slot.chevron、span.projectText > span.title、span.rowActions）。
           // 先按类名找（CSS Module 的类名里带 title），找不到再按位置。
           const folderTitle = row => row.querySelector(':scope > span > span[class*="title"]') || row.querySelector(':scope > span:nth-of-type(3) > span');
@@ -1709,23 +1797,39 @@ window.__ModuleLoader__.load({
               }
             }
             for (const row of touched.keys()) if (!row.isConnected) touched.delete(row);
-            // 文件夹行上的状态（官方没有给文件夹行的插槽，只能像标题着色一样扫 DOM 写属性，样式在 css 里）。
+            // 文件夹行上的图标组和标签色（官方没有给文件夹行的插槽，只能像标题着色一样扫 DOM，样式在 css 里）。
             const folderOn = folder.getSnapshot(), folderStats = folders.getSnapshot();
             for (const row of document.querySelectorAll('[data-row-key^="workspace:"]')) {
               const entry = folderOn ? folderStats[row.getAttribute('data-row-key').slice(10)] : null;
-              const summary = folderSummary(entry, entry?.until ? { until: entry.until } : null);
-              // 状态文字（在跑 / 等你 / 全部雪藏 / 雪藏到几点）、状态配色、置顶图钉：值变了才写，免得每轮扫描都动属性
-              for (const [name, value] of [['data-yxsl-fold', summary.text], ['data-yxsl-foldstate', summary.text ? summary.state : ''], ['data-yxsl-foldpin', entry?.pinned ? '1' : '']]) {
+              const marks = entry ? folderMarks(entry, entry.until ? { until: entry.until } : null) : [];
+              // 行上只留两个属性，给悬停提示和核对用：完整的文字说明、有哪几个图标。值变了才写，免得每轮扫描都动属性
+              const text = marks.map(mark => mark.label).join(' · ');
+              for (const [name, value] of [['data-yxsl-fold', text], ['data-yxsl-ficons', marks.map(mark => mark.kind).join(' ')]]) {
                 if (!value) { if (row.getAttribute(name) !== null) row.removeAttribute(name); }
                 else if (row.getAttribute(name) !== value) row.setAttribute(name, value);
               }
-              // 标签：标题按主标签着色（和会话标题同一个做法），后面画色点。名字不写在行上（用户 2026-12-09：「不要显示多余标签」），右键 → 标签里看。
-              const title = entry?.tags.length ? folderTitle(row) : null;
+              // 图标组是自己插进行里的一个小节点，放在右端操作按钮前面。React 不认识它，但它夹在官方的两个子节点之间，
+              // 官方增删自己的节点不会碰它；行没了它跟着没了。没有可画的就拿掉；说明文字没变就不重画。
+              const kept = foldIcons.get(row);
+              if (!marks.length) {
+                if (kept) { kept.node.remove(); foldIcons.delete(row); }
+              } else {
+                let node = kept?.node;
+                const place = () => { const tail = row.lastElementChild; if (tail) row.insertBefore(node, tail); else row.append(node); };
+                if (!node) { node = document.createElement('span'); node.className = 'yxsl-ficons'; place(); }
+                else if (!node.isConnected) place();
+                if (!kept || kept.text !== text) { node.innerHTML = foldIconsHtml(marks); node.title = text; foldIcons.set(row, { node, text }); }
+              }
+              // 标签：文件夹图标和标题按主标签着色（和会话标题同一个做法），标题后面画色点。名字不写在行上（用户 2026-12-09：「不要显示多余标签」），右键 → 标签里看。
+              const tags = entry?.tags.length ? state.tags.filter(tag => entry.tags.includes(tag.id)) : [];
+              const primary = state.appearance === 'marks' ? null : titleTag(tags, selectedTagId);
+              // 图标的颜色写在行上（图标和悬停时的展开箭头各是官方的一个子节点，样式从行上往下找）
+              row.classList.toggle('yxsl-foldcolor', !!primary);
+              if (primary) row.style.setProperty('--yxsl-color', tone(primary.color)); else row.style.removeProperty('--yxsl-color');
+              const title = tags.length ? folderTitle(row) : null;
               const previous = folderTouched.get(row);
               if (previous && previous !== title) { clearFolderTitle(previous); folderTouched.delete(row); }
               if (!title) continue;
-              const tags = state.tags.filter(tag => entry.tags.includes(tag.id));
-              const primary = state.appearance === 'marks' ? null : titleTag(tags, selectedTagId);
               const shown = tags.filter(showColor).slice(0, 3);
               title.classList.add('yxsl-foldtags');
               title.style.setProperty('--yxsl-ntags', String(shown.length));

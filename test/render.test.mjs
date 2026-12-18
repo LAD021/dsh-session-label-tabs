@@ -116,6 +116,8 @@ test('悬停页签弹出所有标签名；划到某个标签，会话列表实�
   const ctx = {
     effect: fn => { fn(); return () => {}; },
     get: () => ({ admit: () => ({}) }),
+    // ctx.inject（可选依赖，cordis 的）：这里没有「定时」插件的那两个服务，回调不跑
+    inject: () => {},
     slots: {
       inject(name, callback) { if (name === 'sidebar.workspaces') callback(); return () => {}; },
       register() { return () => {}; },
@@ -228,6 +230,8 @@ test('未打标视图同样剔除已归档会话', async () => {
   const ctx = {
     effect: fn => { fn(); return () => {}; },
     get: () => ({ admit: () => ({}) }),
+    // ctx.inject（可选依赖，cordis 的）：这里没有「定时」插件的那两个服务，回调不跑
+    inject: () => {},
     slots: {
       inject(name, callback) { if (name === 'sidebar.workspaces') callback(); return () => {}; },
       register() { return () => {}; },
@@ -261,6 +265,8 @@ test('侧栏收起（wide=false）时不改结构', async () => {
   const ctx = {
     effect: fn => { fn(); return () => {}; },
     get: () => ({ admit: () => ({}) }),
+    // ctx.inject（可选依赖，cordis 的）：这里没有「定时」插件的那两个服务，回调不跑
+    inject: () => {},
     slots: {
       inject(name, callback) { if (name === 'sidebar.workspaces') callback(); return () => {}; },
       register() { return () => {}; },

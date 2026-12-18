@@ -7,7 +7,7 @@
 //   DSH_CLI           dsh 命令行入口，默认 %APPDATA%/npm/node_modules/@deepseek-ai/dsh/lib/bin.js
 //   PLAYWRIGHT_CORE   playwright-core 包目录，默认 ~/.dsh/mcp/node_modules/playwright-core；浏览器用系统 Edge
 //   DSH_PLUGIN_DIR    给了就验这个目录里的插件（比如还没覆盖到线上的一份副本），不给就验线上装的那份
-//   DSH_E2E_SHOT      给了一个目录，就把左侧的入口条（收起 / 展开）和「等我」「无任务」两个视图截下来（界面验收用）
+//   DSH_E2E_SHOT      给了一个目录，就把左侧的入口条（收起 / 展开）、带图标组的文件夹行、「等我」「无任务」两个视图截下来（界面验收用）
 // 注意:
 //   - 会真实改动标签库：两个普通会话被短暂雪藏（线上窗口里能看到），结束后清除它们的「刚解除」标记。
 //   - 影子宿主和线上宿主共用 workspace.json：端到端里不做会写它的操作（置顶、归档）。
@@ -610,16 +610,28 @@ async function folderScenario(browser, url) {
   await page.waitForSelector('[data-row-key^="workspace:"]', { timeout: 120000 });
   const api = () => page.evaluate(async () => (await fetch('/youxia-session-labels/api')).json());
   // 官方把分组键（工作区 id；未分组是空串）写在 data-row-key 上。被藏起来的行是 display:none，offsetParent 为 null。
-  // pin / dots / tinted / tagged：文件夹行上 1.4.0 加的标记（自己置顶的图钉、标题后的标签色点、标题着色）
+  // dots / tinted / tagged / colored / tagColor：文件夹行上的标签（标题后的色点、标题和文件夹图标按主标签着色）
+  // icons / icon*：行上的图标组（1.6.0）。mark：行上完整的说明文字（只在悬停提示里，不画出来）
   const dom = () => page.$$eval('[data-row-key^="workspace:"]', els => els.map(el => {
     const title = el.querySelector(':scope > span > span[class*="title"]') || el.querySelector(':scope > span:nth-of-type(3) > span');
+    const icons = el.querySelector(':scope > .yxsl-ficons');
     return {
       key: el.getAttribute('data-row-key').slice(10),
       shown: el.offsetParent !== null,
       mark: el.getAttribute('data-yxsl-fold'),
-      state: el.getAttribute('data-yxsl-foldstate'),
+      icons: el.getAttribute('data-yxsl-ficons'),
+      iconCount: icons ? icons.querySelectorAll('.yxsl-ficon').length : 0,
+      iconAt: icons ? [...el.children].indexOf(icons) : -1,
+      childCount: el.children.length,
+      iconTitle: icons ? icons.title : '',
+      iconColor: icons ? getComputedStyle(icons).color : '',
+      folderColor: getComputedStyle(el.querySelector(':scope > span:first-child')).color,
+      titleColor: title ? getComputedStyle(title).color : '',
+      colored: el.classList.contains('yxsl-foldcolor'),
+      tagColor: el.style.getPropertyValue('--yxsl-color') || '',
+      legacy: el.hasAttribute('data-yxsl-foldstate') || el.hasAttribute('data-yxsl-foldpin') || getComputedStyle(el, '::after').content !== 'none'
+        || getComputedStyle(el.querySelector(':scope > span:first-child')).opacity !== '1',
       expanded: el.getAttribute('aria-expanded') === 'true',
-      pin: el.getAttribute('data-yxsl-foldpin'),
       dots: title ? Number(title.style.getPropertyValue('--yxsl-ntags') || 0) : -1,
       tinted: title ? title.classList.contains('yxsl-title-color') : null,
       tagged: title ? title.classList.contains('yxsl-foldtags') : null,
@@ -632,12 +644,13 @@ async function folderScenario(browser, url) {
   // 文件夹自己那一层（1.4.0）：自己置顶的排最前（段号 -1），自己雪藏的落在「雪藏」段、里面的会话都算雪藏
   const own = ws => state.folders?.[ws] || {};
   const ownHeld = ws => (own(ws).snooze || 0) > now;
-  // 工作区在归属表里第一次出现的序号：同一段、同一时间戳时按它保持原来的相对顺序
-  const firstIndex = new Map(), folders = new Map();
+  // 工作区在归属表里第一次出现的序号：同一段、同一时间戳时按它保持原来的相对顺序。seats：每个文件夹里的可见会话
+  const firstIndex = new Map(), folders = new Map(), seats = {};
   for (const [sessionId, ws] of Object.entries(state.sessions.workspaceOf || {})) {
     if (!firstIndex.has(ws)) firstIndex.set(ws, firstIndex.size);
     const item = state.sessions.items.find(entry => entry.sessionId === sessionId);
     if (!item) continue;
+    (seats[ws] || (seats[ws] = [])).push(sessionId);
     const slot = folders.get(ws) || { band: 9, at: Infinity, total: 0, held: 0 };
     slot.total++;
     if (held(sessionId) || ownHeld(ws)) slot.held++;
@@ -649,8 +662,49 @@ async function folderScenario(browser, url) {
     .sort((a, b) => a[1].band - b[1].band || (a[1].band === -1 ? 0 : a[1].at - b[1].at) || firstIndex.get(a[0]) - firstIndex.get(b[0]))
     .map(([ws]) => ws);
   const total = key => folders.get(key)?.total || 0;
-  const markOf = key => ownHeld(key) ? '雪藏' : (total(key) && folders.get(key).held === total(key)) ? '全部雪藏' : null;
+  const allHeld = key => !ownHeld(key) && !!total(key) && folders.get(key).held === total(key);
   const nameOf = key => key.slice(0, 8) + (folders.get(key)?.total ? '' : '(空)');
+  // ── 1.6.0「定时」「目标」两个图标的裁判数据：只读两份本机文件，不经过页面，不改任何东西 ──
+  // 定时任务表（storages/schedule.json）：状态 active 的任务，投递到某个会话的算在那个会话头上；
+  // 「每次新建会话」的算在它新建的那个目录对应的工作区头上。暂停、结束的不算（和官方会话行上的定时记号同口径）。
+  // 会话摘要缓存（storages/session_projcache/sessions/<会话号>.json）：goal 的阶段不是 complete 的 = 没跑完的目标。
+  const pathKey = path => String(path || '').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+  const byPath = new Map(Object.entries(state.sessions.workspaces || {}).filter(([, item]) => item?.path).map(([id, item]) => [pathKey(item.path), id]));
+  const scheduledSessions = new Set(), scheduledFolders = new Set();
+  try {
+    const book = JSON.parse(readFileSync(join(dshHome, 'storages', 'schedule.json'), 'utf8'));
+    const table = book.tables?.tasks || {};
+    for (const raw of Array.isArray(table) ? table : Object.values(table)) {
+      const task = raw?.value || raw, target = task?.target;
+      if (task?.status !== 'active' || !target) continue;
+      if (target.kind === 'session' && target.sessionId) scheduledSessions.add(target.sessionId);
+      else if (target.create?.cwd && byPath.has(pathKey(target.create.cwd))) scheduledFolders.add(byPath.get(pathKey(target.create.cwd)));
+    }
+  } catch { /* 读不到定时任务表就当没有定时任务 */ }
+  const openGoals = new Set();
+  try {
+    const dir = join(dshHome, 'storages', 'session_projcache', 'sessions');
+    for (const name of readdirSync(dir)) {
+      if (!name.endsWith('.json')) continue;
+      const current = JSON.parse(readFileSync(join(dir, name), 'utf8'))?.record?.rows?.goal?.val?.current;
+      if (current?.goal?.phase && current.goal.phase !== 'complete') openGoals.add(name.slice(0, -5));
+    }
+  } catch { /* 读不到摘要缓存就当没有目标 */ }
+  const scheduledIn = key => (seats[key] || []).filter(id => scheduledSessions.has(id)).length + (scheduledFolders.has(key) ? 1 : 0);
+  const goalsIn = key => (seats[key] || []).filter(id => openGoals.has(id)).length;
+  // 行上应该有哪几个图标。隔离宿主里没有在跑、等用户处理的会话，所以不会有 wait / run：
+  // 自己雪藏的「雪藏」排最前 → 会话数 → 定时 → 目标 → 整份都被雪藏的「雪藏」 → 自己置顶的图钉
+  const markOf = key => {
+    const out = [];
+    if (ownHeld(key)) out.push('held');
+    if (total(key)) out.push('count');
+    if (scheduledIn(key)) out.push('sched');
+    if (goalsIn(key)) out.push('goal');
+    if (allHeld(key)) out.push('held');
+    if (own(key).pinned === true) out.push('pin');
+    return out;
+  };
+  const titled = key => state.sessions.workspaces?.[key]?.title || nameOf(key);
 
   const rows = await dom();
   const real = rows.filter(row => row.key !== '');
@@ -658,21 +712,44 @@ async function folderScenario(browser, url) {
   const gotOrder = withSessions.map(row => row.key).join('|'), wantOrder = oracle.join('|');
   const at = (() => { let i = 0; while (i < withSessions.length && i < oracle.length && withSessions[i].key === oracle[i]) i++; return i; })();
   check('文件夹和会话同一条阶梯：置顶 → 没在跑的（旧→新）→ 雪藏的', gotOrder === wantOrder,
-    gotOrder === wantOrder ? `有会话的文件夹 ${oracle.length} 个；雪藏到整份都压住的 ${withSessions.filter(row => markOf(row.key)).length} 个`
+    gotOrder === wantOrder ? `有会话的文件夹 ${oracle.length} 个；雪藏到整份都压住的 ${withSessions.filter(row => ownHeld(row.key) || allHeld(row.key)).length} 个`
       : `第 ${at} 个起：页面 [${withSessions.slice(Math.max(0, at - 1), at + 3).map(row => nameOf(row.key)).join(' , ')}] 期望 [${oracle.slice(Math.max(0, at - 1), at + 3).map(nameOf).join(' , ')}]`);
   const last = real.map(row => total(row.key) ? real.indexOf(row) : -1).reduce((m, v) => Math.max(m, v), -1);
   check('没有可见会话的文件夹都排在有会话的后面', real.slice(last + 1).every(row => !total(row.key)),
     `文件夹 ${real.length} 个，其中空的 ${real.filter(row => !total(row.key)).length} 个`);
-  // 自己雪藏的文件夹行上以「雪藏」开头、状态是 held；其余：整份都被雪藏的写「全部雪藏」，别的什么都不写
-  const wrongMark = real.filter(row => ownHeld(row.key) ? !(row.mark || '').startsWith('雪藏') : row.mark !== markOf(row.key));
-  const wrongState = real.filter(row => row.mark && row.state !== (ownHeld(row.key) ? 'held' : 'idle'));
-  check('文件夹行上的状态：整份都被雪藏的写着「全部雪藏」，其余不写', !wrongMark.length && !wrongState.length,
-    wrongMark.slice(0, 3).map(row => `${nameOf(row.key)} 页面「${row.mark}」应为「${markOf(row.key)}」`).join('；') || `写了「全部雪藏」的 ${real.filter(row => row.mark && !ownHeld(row.key)).length} 个`);
-  // 需要注意的文件夹（行上写着在跑 / 等你）自己展开是应该的；此外最多只该有「当前打开的会话」所在的那个（官方启动恢复时会展开它，
+  // 行上画的是图标（1.6.0），文字只留在悬停提示里。说明文字和图标要互相对得上：自己雪藏的以「雪藏」开头、带解锁时间；整份被雪藏的带「全部雪藏」
+  const wrongMark = real.filter(row => {
+    const expect = markOf(row.key), text = row.mark || '';
+    return row.icons !== (expect.join(' ') || null)
+      || ownHeld(row.key) !== text.startsWith('雪藏')
+      || allHeld(row.key) !== text.includes('全部雪藏')
+      || (ownHeld(row.key) && !/ 解锁|永久/.test(text))
+      || !!total(row.key) !== text.includes(total(row.key) + ' 个会话')
+      || own(row.key).pinned === true !== text.includes('已置顶');
+  });
+  const hasIcon = name => real.filter(row => (row.icons || '').split(' ').includes(name));
+  check('文件夹行上的图标：有会话的带会话数；整份都被雪藏的、自己雪藏的带雪藏图标（自己雪藏的排最前）；自己置顶的带图钉；其余什么都不画', !wrongMark.length,
+    wrongMark.slice(0, 3).map(row => `${nameOf(row.key)} 页面「${row.icons || '无'}」应为「${markOf(row.key).join(' ') || '无'}」`).join('；')
+      || `带图标的文件夹 ${real.filter(row => row.icons).length} 个（雪藏 ${hasIcon('held').length}、图钉 ${hasIcon('pin').length}）`);
+  const shaped = real.filter(row => {
+    if ((row.iconCount > 0) !== !!row.icons) return true;
+    if (!row.icons) return false;
+    return row.iconCount !== row.icons.split(' ').length || row.iconAt !== row.childCount - 2 || row.iconTitle !== row.mark;
+  });
+  const iconColors = new Set(real.filter(row => row.icons).map(row => row.iconColor));
+  check('图标组是插进行里的一个节点、在官方的操作按钮前面；一个图标一小格；悬停说明和图标对得上；所有图标组是同一个中性色', !shaped.length && iconColors.size <= 1,
+    shaped.slice(0, 3).map(row => `${nameOf(row.key)} ${row.iconCount} 个 / 排第 ${row.iconAt}（共 ${row.childCount}）`).join('；') || `颜色 ${[...iconColors].join(' / ') || '（页面上没有图标组）'}`);
+  check('行上不再有状态文字、状态配色、雪藏时图标变淡、图钉字符（旧版本的一样都不留）', real.every(row => !row.legacy),
+    `还带着的 ${real.filter(row => row.legacy).length} 个`);
+  // 这两项在真实数据上验没验到：本机 2026-12-18 有 4 条生效的定时任务、6 个没跑完的目标；哪一项是 0 就只是「没有可验的」，不算对错
+  mark(`「定时」：生效的任务投递到 ${scheduledSessions.size} 个会话${scheduledFolders.size ? `、${scheduledFolders.size} 个目录里会新建会话` : ''}；页面上带时钟的文件夹 ${hasIcon('sched').length} 个${hasIcon('sched').length ? '：' + hasIcon('sched').map(row => titled(row.key)).join('、') : ''}`);
+  const visibleIds = new Set(Object.values(seats).flat());
+  mark(`「目标」：没跑完的目标在 ${[...openGoals].filter(id => visibleIds.has(id)).length} 个可见会话上；页面上带靶心的文件夹 ${hasIcon('goal').length} 个${hasIcon('goal').length ? '：' + hasIcon('goal').map(row => titled(row.key)).join('、') : ''}`);
+  // 需要注意的文件夹（行上有在跑 / 等你的图标）自己展开是应该的；此外最多只该有「当前打开的会话」所在的那个（官方启动恢复时会展开它，
   // 它是哪种文件夹都由官方决定，不算插件的）
   const expanded = real.filter(row => row.expanded);
   const unexplained = expanded.filter(row => !/在跑|等你/.test(row.mark || ''));
-  check('不需要注意的文件夹不替用户展开（最多只有官方为当前会话展开的那一个）', unexplained.length <= 1 && !expanded.some(row => (row.mark === '全部雪藏' || ownHeld(row.key)) && !unexplained.includes(row)),
+  check('不需要注意的文件夹不替用户展开（最多只有官方为当前会话展开的那一个）', unexplained.length <= 1 && !expanded.some(row => (allHeld(row.key) || ownHeld(row.key)) && !unexplained.includes(row)),
     `展开着的：${expanded.map(row => nameOf(row.key) + (row.mark ? '「' + row.mark + '」' : '')).join(' , ') || '无'}`);
 
   // 点一个有会话的标签页签：只有「自己里面有命中会话」的文件夹留着（当前空白「新会话」所在的文件夹官方会保留，也算；
@@ -683,7 +760,9 @@ async function folderScenario(browser, url) {
   else {
     await page.$eval(`.yxsl-railitem[title="${tag.name}"]`, el => el.click());
     await sleep(1500);
-    const want = new Set(Object.entries(state.assignments || {}).filter(([, ids]) => ids.includes(tag.id)).map(([sessionId]) => state.sessions.workspaceOf?.[sessionId]).filter(Boolean));
+    // 2026-12-18 修过一处判错：这里原来把「带着这个标签的会话」全算进去，不管它可见不可见。按标签看的时候不掺已归档的、
+    // 没标题的会话（那是规则），所以只数可见会话——当天「余额插件」里带标签的那个会话被归档了，文件夹照规则藏起来，脚本却判它漏掉
+    const want = new Set(Object.entries(state.assignments || {}).filter(([sessionId, ids]) => ids.includes(tag.id) && visibleIds.has(sessionId)).map(([sessionId]) => state.sessions.workspaceOf?.[sessionId]).filter(Boolean));
     for (const [ws, folder] of Object.entries(state.folders || {})) if (Array.isArray(folder?.tags) && folder.tags.includes(tag.id)) want.add(ws);
     const after = (await dom()).filter(row => row.key !== '');
     // shownButUnwanted：显示着、名单里没有的。其中「里面是当前空白新会话」的官方会保留，说得通；说不通的才是真多出来的（extra）
@@ -705,8 +784,8 @@ async function folderScenario(browser, url) {
     check('点标签页签：只有里面有命中会话的文件夹显示', !lost.length && !extra.length,
       `「${tag.name}」应显示 ${want.size} 个文件夹；漏掉 ${lost.map(row => nameOf(row.key)).join(' , ') || '无'}；多出 ${extra.join(' , ') || '无'}；当前新会话所在、名单外的 ${shownButUnwanted.length - extra.length} 个`);
     const marks = after.filter(row => row.shown && row.key !== '');
-    const wrong = marks.filter(row => ownHeld(row.key) ? !(row.mark || '').startsWith('雪藏') : row.mark !== markOf(row.key));
-    check('筛选时文件夹行的状态照常显示', !wrong.length, `显示着的 ${marks.length} 个文件夹` + (wrong.length ? `；不对的：${wrong.map(row => nameOf(row.key) + '「' + row.mark + '」').join(' , ')}` : ''));
+    const wrong = marks.filter(row => row.icons !== (markOf(row.key).join(' ') || null));
+    check('筛选时文件夹行上的图标照常显示', !wrong.length, `显示着的 ${marks.length} 个文件夹` + (wrong.length ? `；不对的：${wrong.map(row => nameOf(row.key) + '「' + (row.icons || '无') + '」应为「' + (markOf(row.key).join(' ') || '无') + '」').join(' , ')}` : ''));
     await page.$eval('.yxsl-railitem[title="全部"]', el => el.click());
     await sleep(1500);
     const back = (await dom()).filter(row => row.key !== '');
@@ -754,6 +833,34 @@ async function folderScenario(browser, url) {
     await page.mouse.move(700, 400);
     await sleep(400);
     mark('已截入口条（收起 / 展开）→ ' + shotDir);
+    // 文件夹行上的图标组（1.6.0）：挑几个有看头的文件夹——图标跟着标签色的、带「定时 / 目标」图标的——各截它上下四行。
+    // 视口很高（9000），整个列表都在画面里，按行自己的位置裁。再挑一个把鼠标停上去截一张：官方悬停时把文件夹图标换成展开箭头，
+    // 看箭头跟不跟标签色（无头浏览器不一定认「鼠标悬停」这个媒体查询，所以截这一张时临时补一条同样的规则，只在这个页面上）
+    const shotBody = await page.locator('.yxsl-shellbody').boundingBox();
+    const clipFor = (box, rows = 2) => ({ x: Math.max(0, shotBody.x - 36), y: Math.max(0, box.y - rows * 32 - 8), width: Math.min(520, shotBody.width + 36), height: (rows * 2 + 1) * 32 + 16 });
+    const worth = real.filter(row => row.shown && row.icons && (row.colored || /sched|goal/.test(row.icons)));
+    const picks = [];
+    for (const test of [row => row.colored && /sched|goal/.test(row.icons), row => /goal/.test(row.icons), row => row.colored, row => /sched/.test(row.icons)]) {
+      const hit = worth.find(row => test(row) && !picks.includes(row));
+      if (hit) picks.push(hit);
+    }
+    for (const [index, pick] of picks.entries()) {
+      const row = page.locator(`[data-row-key="workspace:${pick.key}"]`).first();
+      const box = await row.boundingBox();
+      if (!box) continue;
+      await page.mouse.move(900, 600);
+      await sleep(300);
+      await page.screenshot({ path: join(shotDir, `folder-row-${index + 1}.png`), clip: clipFor(box) });
+      if (index === 0) {
+        const standIn = await page.addStyleTag({ content: '[data-row-key^="workspace:"]:hover > span:nth-child(2){display:inline-flex!important}[data-row-key^="workspace:"]:hover > span:first-child{display:none!important}' });
+        await row.hover();
+        await sleep(300);
+        await page.screenshot({ path: join(shotDir, 'folder-row-hover.png'), clip: clipFor(box, 1) });
+        await page.mouse.move(900, 600);
+        await standIn.evaluate(el => el.remove());
+      }
+    }
+    mark(`已截文件夹行的图标组：${picks.map(row => `${titled(row.key)}「${row.icons}」${row.colored ? ' 标签色' : ''}`).join('、')} → ${shotDir}`);
   }
   const statusLabels = {};
   for (const [title, word] of [['等我', '个会话等你处理'], ['在跑', '个会话正在运行'], ['无任务', '个文件夹没有会话']]) {
@@ -811,15 +918,19 @@ async function folderScenario(browser, url) {
   };
   const colored = ws => effective(ws).filter(tag => tag.name === '等待中' || tag.showColor !== false);
   const marked = await dom();
+  // 主标签：有效标签里第一个开了颜色的。行上的颜色变量 = 它的颜色（#8E8E93 这个灰换成 #6E6E73，和会话标题同一个换法）
+  const main = ws => state.appearance === 'marks' ? null : colored(ws)[0] || null;
+  const tintOf = tag => String(tag.color).toUpperCase() === '#8E8E93' ? '#6e6e73' : String(tag.color).toLowerCase();
   // 「未分组」那一行（键是空串）不是文件夹，没有这些标记
   const wrongTag = marked.filter(row => row.key).filter(row => {
-    const exp = colored(row.key).length, tint = exp > 0 && state.appearance !== 'marks';
-    return row.tagged !== (exp > 0) || row.dots !== Math.min(3, exp) || row.tinted !== tint
-      || row.pin !== (state.folders?.[row.key]?.pinned === true ? '1' : null);
+    const exp = colored(row.key).length, lead = main(row.key);
+    return row.tagged !== (exp > 0) || row.dots !== Math.min(3, exp) || row.tinted !== !!lead
+      || row.colored !== !!lead || (row.tagColor ? row.tagColor.toLowerCase() : '') !== (lead ? tintOf(lead) : '')
+      || (!!lead && row.folderColor !== row.titleColor);
   });
-  check('文件夹行上的标签：有标签的标题后面画色点（最多三个）、按主标签着色；自己置顶的带图钉，其余什么都不写', !wrongTag.length,
-    wrongTag.slice(0, 3).map(row => `${nameOf(row.key)} 页面 色点=${row.dots} 着色=${row.tinted} 应为 色点=${Math.min(3, colored(row.key).length)} 着色=${colored(row.key).length > 0}`).join('；')
-      || `带标签的文件夹 ${marked.filter(row => row.tagged).length} 个，置顶的 ${marked.filter(row => row.pin).length} 个`);
+  check('文件夹行上的标签：标题和文件夹图标着成主标签的同一个颜色、标题后面画色点（最多三个）；没标签的文件夹图标是官方原本的颜色', !wrongTag.length,
+    wrongTag.slice(0, 3).map(row => `${nameOf(row.key)} 色点=${row.dots} 着色=${row.tinted} 图标着色=${row.colored}「${row.tagColor}」 图标色=${row.folderColor} 标题色=${row.titleColor} 应为色点=${Math.min(3, colored(row.key).length)} 颜色「${main(row.key) ? tintOf(main(row.key)) : '无'}」`).join('；')
+      || `带标签的文件夹 ${marked.filter(row => row.tagged).length} 个，其中图标跟着标签色的 ${marked.filter(row => row.colored).length} 个`);
   // 右键文件夹：标签、置顶；解除雪藏只在雪藏时出现（隔离宿主里没有雪藏着的文件夹）。打开标签选择器也是只读的。
   const target = marked.find(row => row.key && row.shown && total(row.key));
   if (!target) check('有可以右键的文件夹', false, '没有带可见会话的文件夹');
