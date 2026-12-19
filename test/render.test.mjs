@@ -204,23 +204,30 @@ test('悬停页签弹出所有标签名；划到某个标签，会话列表实�
   assert.deepEqual(next.map(indicators), [[], [], [], [], [], []]);
   assert.equal(next[1].props['aria-label'], '等我，0 个会话等你处理');
 
-  // 未悬停时，原生列表拿到的是全部会话
+  // 未点击时，原生列表拿到的是全部会话
   assert.deepEqual(passed.useSessions(v => v).ids, ['session-a', 'session-b']);
 
-  // 划到「小任务」(t2)：只有 session-b 带这个标签
+  // 点击「小任务」(t2)：只有 session-b 带这个标签
   const small = railButtons.find(node => node.props?.title === '小任务');
   assert.ok(small, '找不到「小任务」页签');
-  small.props.onMouseEnter();
+  // 悬停预览已移除，不应有 onMouseEnter
+  assert.ok(!small.props.onMouseEnter, '悬停预览已移除，不应有 onMouseEnter');
+  // 点击切换
+  small.props.onClick();
   render(Browser(props));
-  assert.deepEqual(passed.useSessions(v => v).ids, ['session-b'], '悬停时应实时切到该标签的会话');
+  assert.deepEqual(passed.useSessions(v => v).ids, ['session-b'], '点击后应切到该标签的会话');
 
-  // 移出页签区：回到全部
+  // 点击「全部」回到全部会话
+  const all = railButtons.find(node => node.props?.title === '全部');
+  assert.ok(all, '找不到「全部」页签');
+  all.props.onClick();
+  render(Browser(props));
+  assert.deepEqual(passed.useSessions(v => v).ids, ['session-a', 'session-b'], '点击全部后应还原');
+  
+  // 验证没有悬停相关的事件
   const nav = [];
   walk(tree, node => { if (String(node?.className || '').includes('yxsl-rail') && node?.props?.onMouseLeave) nav.push(node); });
-  assert.ok(nav.length, '找不到页签条容器');
-  nav[0].props.onMouseLeave();
-  render(Browser(props));
-  assert.deepEqual(passed.useSessions(v => v).ids, ['session-a', 'session-b'], '移开后应还原');
+  assert.equal(nav.length, 0, '悬停预览已移除，不应有 onMouseLeave 事件');
 });
 
 test('未打标视图同样剔除已归档会话', async () => {
