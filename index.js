@@ -340,6 +340,20 @@ export function apply(ctx) {
       const keep = dispose => { if (typeof dispose === 'function') disposers.push(dispose); return dispose; };
       const store = openStore(join(dir, 'labels.sqlite'));
       disposers.push(() => store.close());
+      // 监听 labels.sqlite 文件变化，实现标签的热加载（不需要重启插件）
+      const dbFile = join(dir, 'labels.sqlite');
+      let lastMtime = 0;
+      watchFile(dbFile, { interval: 1500 }, () => {
+        try {
+          const stats = require('node:fs').statSync(dbFile);
+          if (stats.mtimeMs > lastMtime) {
+            lastMtime = stats.mtimeMs;
+            // 强制重新读取数据库快照，客户端会通过订阅自动更新
+            store.snapshot();
+          }
+        } catch (error) { console.warn('[session-label-tabs] 数据库热重载失败：' + error.message); }
+      });
+      disposers.push(() => unwatchFile(dbFile));
       // webServer.authPolicy 是 0.3.0 才有的：那之后请求由宿主先认证，handler 收 peer。
       const hostAuthenticates = typeof scoped.webServer.authPolicy === 'function';
       // 路由先登记：登记不上就没有后面的监听和订阅，也就没有别的东西要回滚（只有刚打开的库，关掉再抛）
