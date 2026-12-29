@@ -539,8 +539,9 @@ window.__ModuleLoader__.load({
       const shape = tagSymbol(tag.icon);
       if (shape) return h(TagSymbol, { shape, size, color: tone(tag.color) });
       const color = tagTone(tag);
+      // emoji 保持它自己的颜色（分组不带颜色指的是标题/标签不上色，不是把图标 ps 成灰的）
       return tag.icon
-        ? h('span', { className: 'yxsl-tag-glyph', 'aria-hidden': true, style: { color, filter: showColor(tag) ? undefined : 'grayscale(1)' } }, tag.icon)
+        ? h('span', { className: 'yxsl-tag-glyph', 'aria-hidden': true, style: { color } }, tag.icon)
         : h(TagIcon, { size: 14, color, filled: showColor(tag) });
     }
     function source(initial) {
@@ -1577,7 +1578,8 @@ window.__ModuleLoader__.load({
                     return h('span', { className: 'yxsl-railglyph', 'aria-hidden': true, title: busy ? accessibleName(entry) : undefined },
                       entry.glyph ? h('span', { className: 'yxsl-railicon', style: { color: entry.tint } }, entry.glyph)
                         : entry.shape ? h(TagSymbol, { shape: entry.shape, size: 14, color: entry.activityColor }) : entry.icon
-                        ? h('span', { className: 'yxsl-railicon', style: { color: entry.tint, filter: entry.plain ? 'grayscale(1)' : undefined } }, entry.icon)
+                        // emoji 保持它自己的颜色（⚡ 是黄的、🔧 是灰的）
+                        ? h('span', { className: 'yxsl-railicon', style: { color: entry.tint } }, entry.icon)
                         // 没有图标的：和弹层里的 TagListIcon 一样画标签轮廓（原来侧栏画圆点、弹层画标签，两处不一致）
                         : h('span', { className: 'yxsl-railicon', style: { color: entry.tint } }, h(TagIcon, { size: 14, filled: !entry.plain })),
                       !entry.status && running > 0 && h('svg', { className: 'yxsl-running-ring', width: 16, height: 20, viewBox: '0 0 16 20' },

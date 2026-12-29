@@ -1060,6 +1060,22 @@ test('要我把关做成真实分组（在标签库里，带 🎯）：左侧和
   assert.ok(emojiOf('维护').includes('🔧'), '维护在预览里带 emoji');
 });
 
+test('分组自带的 emoji 保持本色（⚡ 是黄的，不再被 grayscale 成灰）：侧栏页签和右键弹层都一样', async () => {
+  const tags = [
+    { id: 't-maint', name: '维护', color: '#6E6E73', icon: '🔧', showInSidebar: true, showColor: false },
+    { id: 't-small', name: '小事', color: '#6E6E73', icon: '⚡', showInSidebar: true, showColor: false },
+  ];
+  const app = await boot({ payload: { ...PAYLOAD, tags, assignments: {} } });
+  const tree = app.draw();
+  const railRow = railItems(app, tree).find(node => node.props.title === '小事');
+  const railIcon = app.find(railRow, node => String(node?.className || '').includes('yxsl-railicon'))[0];
+  assert.equal(railIcon.props.style.filter, undefined, '页签里的 emoji 不加 grayscale');
+  const picker = app.paint('contextMenu.content:' + NS, { sessionId: 's-run', displayTitle: '在跑的会话' });
+  const glyphs = app.find(picker, node => String(node?.className || '').includes('yxsl-tag-glyph'));
+  assert.ok(glyphs.length >= 2, '弹层里有 emoji');
+  assert.ok(glyphs.every(glyph => glyph.props.style.filter === undefined), '弹层里的 emoji 也不加 grayscale');
+});
+
 test('左侧栏拖拽分组顺序：拖到另一个分组上会发 reorder，整条标签库顺序跟着变（左侧 / 弹层 / 设置页同一源头）；自动入口不能拖', async () => {
   const tags = [
     { id: 't-maint', name: '维护', color: '#60A5FA', icon: '🔧', showInSidebar: true, showColor: false },
