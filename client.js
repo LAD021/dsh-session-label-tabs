@@ -15,6 +15,11 @@ window.__ModuleLoader__.load({
     const showInSidebar = tag => tagKind(tag) === 'group';
     // 分组永远不带颜色（库里残留的 showColor 一概不算）；标签默认上色，配置文件里可单独关掉。
     const showColor = tag => isWaiting(tag) || (tagKind(tag) === 'label' && tag?.showColor !== false);
+    // 有效标签里有没有分组（「无分组」自动分组 = 一个分组标签都没有；只带颜色标签也算无分组）。
+    const hasGroupTag = (state, ids) => (ids || []).some(id => {
+      const tag = (state?.tags || []).find(item => item.id === id);
+      return !!tag && tagKind(tag) === 'group';
+    });
     // 库里存的显示标志（缺省为 true），用于保存时的并发核对。
     const displayOf = tag => ({ showColor: tag?.showColor !== false, showInSidebar: tag?.showInSidebar !== false });
     const neutral = 'var(--dsw-alias-label-secondary,#888)';
@@ -41,6 +46,8 @@ window.__ModuleLoader__.load({
     function matches(state, id, filter, workspaceId) {
       const ids = tagsOf(state, id, workspaceId);
       if (filter.untagged) return !ids.length;
+      // 「无分组」自动分组：有效标签里没有任何分组标签（只有颜色标签也算无分组）
+      if (filter.nogroup) return !hasGroupTag(state, ids);
       if (!filter.ids.length) return true;
       return filter.mode === 'all' ? filter.ids.every(tag => ids.includes(tag)) : filter.ids.some(tag => ids.includes(tag));
     }
@@ -66,7 +73,7 @@ window.__ModuleLoader__.load({
       const ids = snapshot.ids.filter(id => snapshot.byId[id]?.blank || sessionMatches(state, id, filter, workspaceOf?.[id], live));
       return { ...snapshot, ids, byId: Object.fromEntries(ids.map(id => [id, snapshot.byId[id]])) };
     }
-    const filterActive = f => f.untagged || f.ids.length > 0 || !!statusOf(f);
+    const filterActive = f => f.untagged || f.nogroup === true || f.ids.length > 0 || !!statusOf(f);
     // 按会话 ID 选同色系变体：筛选、重排、重新加载都不换色。
     const rowTints = [['-20', '.83'], ['-7', '.65'], ['8', '.96'], ['20', '.76']];
     function rowTint(id) {
@@ -75,8 +82,8 @@ window.__ModuleLoader__.load({
       return rowTints[(hash >>> 0) % rowTints.length];
     }
     const titleTag = (tags, selectedId) => tags.find(tag => tag.id === selectedId && showColor(tag)) || tags.find(showColor);
-    // 新会话自动跟随当前标签：只有单标签筛选才有唯一目标；多选 / 未打标 / 全部不跟。
-    const followTarget = filter => (!filter.untagged && !statusOf(filter) && filter.ids.length === 1) ? filter.ids[0] : null;
+    // 新会话自动跟随当前标签：只有单标签筛选才有唯一目标；多选 / 未打标 / 无分组 / 全部不跟。
+    const followTarget = filter => (!filter.untagged && !filter.nogroup && !statusOf(filter) && filter.ids.length === 1) ? filter.ids[0] : null;
     // 新会话默认带的标签，按名字找，库里没有这个标签就不打。
     // 用户 2026-12-06：「我所有的新的东西，默认给一个一直跑标签……这样子我就可以方便取消。」
     const DEFAULT_TAG = '一直跑';
@@ -803,7 +810,7 @@ window.__ModuleLoader__.load({
         folder.set(readFolder());
         try {
           const saved = readSaved();
-          if (Array.isArray(saved?.ids) && saved.ids.every(id => typeof id === 'string') && ['any', 'all'].includes(saved.mode)) filter.set({ ids: saved.ids, mode: saved.mode, untagged: saved.untagged === true });
+          if (Array.isArray(saved?.ids) && saved.ids.every(id => typeof id === 'string') && ['any', 'all'].includes(saved.mode)) filter.set({ ids: saved.ids, mode: saved.mode, untagged: saved.untagged === true, nogroup: saved.nogroup === true });
         } catch { /* nonessential window-local preference */ }
         async function api(command) {
           const response = await fetch('./youxia-session-labels/api', { credentials: 'same-origin', cache: 'no-store',
@@ -928,10 +935,11 @@ window.__ModuleLoader__.load({
             h('div', { className: 'yxsl-filterlabel' }, '按标签筛选'),
             !status.adapter && h('p', { className: 'yxsl-error' }, '当前侧栏版本无法安全筛选；未隐藏任何会话。'),
             h('div', { className: 'yxsl-filterlist' },
-              item('全部标签', !f.ids.length && !f.untagged && !statusOf(f), () => setFilter({ ids: [], mode: f.mode, untagged: false })),
-              item('未打标签', f.untagged, () => setFilter({ ids: [], mode: f.mode, untagged: !f.untagged })),
+              item('全部标签', !f.ids.length && !f.untagged && !f.nogroup && !statusOf(f), () => setFilter({ ids: [], mode: f.mode, untagged: false, nogroup: false })),
+              item('未打标签', f.untagged, () => setFilter({ ids: [], mode: f.mode, untagged: !f.untagged, nogroup: false })),
+              item('无分组', f.nogroup === true, () => setFilter({ ids: [], mode: f.mode, untagged: false, nogroup: !f.nogroup })),
               // 选标签就离开状态视图（两者互斥）
-              ...state.tags.map(tag => item(tag.name, f.ids.includes(tag.id), () => setFilter({ ...f, untagged: false, status: null,
+              ...state.tags.map(tag => item(tag.name, f.ids.includes(tag.id), () => setFilter({ ...f, untagged: false, nogroup: false, status: null,
                 ids: f.ids.includes(tag.id) ? f.ids.filter(id => id !== tag.id) : [...f.ids, tag.id] }), tag))),
             f.ids.length > 1 && h('label', { className: 'yxsl-row yxsl-muted', style: { marginTop: 8 } }, '多标签匹配',
               h('select', { value: f.mode, onChange: event => setFilter({ ...f, mode: event.target.value }) },
@@ -1400,15 +1408,18 @@ window.__ModuleLoader__.load({
                   const statuses = typeof useSessionStatus === 'function' ? useSessionStatus(value => value) : null;
                   // 状态视图和标签筛选互斥：有状态视图在生效时，哪个标签都不算选中
                   const view = statusOf(f);
-                  const allOn = !f.untagged && f.ids.length === 0 && !view;
-                  const oneOn = id => !f.untagged && !view && f.ids.length === 1 && f.ids[0] === id;
+                  const allOn = !f.untagged && !f.nogroup && f.ids.length === 0 && !view;
+                  const nogroupOn = !f.untagged && !view && f.ids.length === 0 && f.nogroup === true;
+                  const oneOn = id => !f.untagged && !f.nogroup && !view && f.ids.length === 1 && f.ids[0] === id;
                   const previewOf = key => key === '__all'
-                    ? { ids: [], mode: 'any', untagged: false }
-                    : key === '__untagged'
-                      ? { ids: [], mode: 'any', untagged: true }
-                      : STATUS_KEYS[key]
-                        ? { ids: [], mode: 'any', untagged: false, status: STATUS_KEYS[key] }
-                        : { ids: [key], mode: 'any', untagged: false };
+                    ? { ids: [], mode: 'any', untagged: false, nogroup: false }
+                    : key === '__nogroup'
+                      ? { ids: [], mode: 'any', untagged: false, nogroup: true }
+                      : key === '__untagged'
+                        ? { ids: [], mode: 'any', untagged: true, nogroup: false }
+                        : STATUS_KEYS[key]
+                          ? { ids: [], mode: 'any', untagged: false, nogroup: false, status: STATUS_KEYS[key] }
+                          : { ids: [key], mode: 'any', untagged: false, nogroup: false };
                   // 只用宿主按口径算出来的 visible 集合：绑定工作区 + 未归档 + 非子智能体 + 有标题。
                   const visible = React.useMemo(() => new Set(catalog.visible || []), [catalog.visible]);
                   // 被雪藏（定时／永久）的会话照常显示在列表里，但不进统计：
@@ -1433,6 +1444,8 @@ window.__ModuleLoader__.load({
                       const tags = tagsOf(state, id, workspaceOf[id]);
                       if (!tags.length) add('__untagged', running, waiting);
                       else for (const tag of new Set(tags)) add(tag, running, waiting);
+                      // 「无分组」：有效标签里没有分组标签（只有颜色标签也算无分组）
+                      if (!hasGroupTag(state, tags)) add('__nogroup', running, waiting);
                     }
                     // 「无任务」：侧栏里的文件夹（官方的工作区列表）里，没有一个可见会话的那些。「未分组」那一行不是文件夹，不算
                     const withSessions = new Set((catalog.items || []).map(item => workspaceOf[item.sessionId]));
@@ -1452,9 +1465,10 @@ window.__ModuleLoader__.load({
                     return h('span', { className: 'yxsl-activity', title: summary, style: { '--activity-color': entry.activityColor || '#38BDF8' } },
                       h('span', { style: { width: percent + '%' }, 'aria-hidden': true }));
                   };
-                  // 左侧栏显示「全部」和所有分组（新建的分组要立即出现在这里，不再写死只显示「维护」）。
+                  // 左侧栏显示「全部」、自动分组「无分组」（第二排）和所有分组。
                   const entries = [
                     { key: '__all', name: '全部', tint: 'var(--dsw-alias-label-primary,currentColor)', icon: '🗂', active: allOn },
+                    { key: '__nogroup', name: '无分组', tint: 'var(--dsw-alias-label-tertiary,#888)', icon: '∅', activityColor: '#94A3B8', active: nogroupOn },
                   ];
                   const sidebarTags = state.tags.filter(showInSidebar);
                   const activityColors = ['#4ADE80', '#2DD4BF', '#A78BFA', '#FBBF24', '#60A5FA', '#FB923C', '#F472B6'];
@@ -1488,7 +1502,7 @@ window.__ModuleLoader__.load({
                   };
                   const commit = entry => {
                     setFilter(entry.active && entry.key !== '__all'
-                      ? { ids: [], mode: 'any', untagged: false }
+                      ? { ids: [], mode: 'any', untagged: false, nogroup: false }
                       : previewOf(entry.key));
                   };
                   const railRows = entries.map(entry => h('button', {
@@ -1505,6 +1519,7 @@ window.__ModuleLoader__.load({
                   const allGroups = [
                     ...STATUS_ENTRIES.filter(entry => !entry.groupedOnly || grouped).map(entry => ({ ...entry, active: view === entry.status })),
                     { key: '__untagged', name: '未打标', tint: 'var(--dsw-alias-label-tertiary,#888)', icon: '○', activityColor: '#94A3B8', active: f.untagged === true },
+                    { key: '__nogroup', name: '无分组', tint: 'var(--dsw-alias-label-tertiary,#888)', icon: '∅', activityColor: '#94A3B8', active: nogroupOn },
                     ...state.tags.filter(showInSidebar).map(tag => ({ key: tag.id, name: tag.name, tint: tagTone(tag), icon: tag.icon || '', shape: tagSymbol(tag.icon), activityColor: showColor(tag) ? tone(tag.color) : '#94A3B8', plain: !showColor(tag), active: oneOn(tag.id) })),
                   ];
                   const flyRows = allGroups.map(entry => h('button', {
@@ -1571,7 +1586,7 @@ window.__ModuleLoader__.load({
                         if (allDone) autoTagged.current.add(id);
                       }
                     })();
-                  }, [rawSnapshot, state.tags, state.assignments, catalog.ready, f.ids.join(','), f.untagged, f.status]);
+                  }, [rawSnapshot, state.tags, state.assignments, catalog.ready, f.ids.join(','), f.untagged, f.nogroup, f.status]);
                   // 智能排序（规则版）：订阅官方视图存储，把排序值写成自定义项、顺序写进手动账本。
                   // 官方渲染在非「最近更新」时一律读账本；宿主的顺序同步只在「手动排序」下运行，
                   // 所以不需要包组件、掐同步或禁拖拽（拖拽 / 选原生两项会自然退出）。
@@ -1758,7 +1773,9 @@ window.__ModuleLoader__.load({
                       // 筛选对文件夹本身也生效：文件夹的有效标签命中了，整个文件夹留下（里面的会话按各自的有效标签筛）。
                       // 状态视图（等我 / 在跑）不看文件夹自己那一层；「无任务」反过来，只在没有可见会话时算命中
                       entry.hit = statusOf(active) ? active.status === 'empty' && entry.total === 0
-                        : active.untagged ? !ids.length : !active.ids.length || (active.mode === 'all' ? active.ids.every(id => ids.includes(id)) : active.ids.some(id => ids.includes(id)));
+                        : active.untagged ? !ids.length
+                          : active.nogroup ? !hasGroupTag(state, ids)
+                            : !active.ids.length || (active.mode === 'all' ? active.ids.every(id => ids.includes(id)) : active.ids.some(id => ids.includes(id)));
                       // 雪藏的文件夹不需要注意：不自动展开
                       entry.attention = !entry.until && (entry.running > 0 || entry.waiting > 0);
                     }

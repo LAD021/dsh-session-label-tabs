@@ -898,7 +898,7 @@ test('「无任务」只对文件夹有意义：单列表视图里不出这个�
   // app.rail(tree, '无任务').props.onClick();
   app.setView({ ...GROUPED, groupBy: 'flat' });
   tree = app.draw();
-  assert.equal(railItems(app, tree).map(node => node.props.title).join(','), '全部,维护', '左侧栏只显示全部和维护');
+  assert.equal(railItems(app, tree).map(node => node.props.title).join(','), '全部,无分组,维护', '左侧栏显示全部、无分组和维护');
   assert.equal(seenIds(app), 's-pin,s-idle,s-run,s-hold', '单列表里不按「无任务」筛会话');
   // 状态入口不在左侧栏中显示，无法点击
   // app.rail(tree, '等我').props.onClick();
@@ -1013,7 +1013,7 @@ test('左侧栏页签条显示「全部」和所有分组（新建的分组马�
   ];
   const app = await boot({ payload: { ...PAYLOAD, tags, assignments: {} } });
   const tree = app.draw();
-  assert.deepEqual(railItems(app, tree).map(node => node.props.title), ['全部', '维护', '分组', '新分组'], '所有分组都在页签条，标签不在');
+  assert.deepEqual(railItems(app, tree).map(node => node.props.title), ['全部', '无分组', '维护', '分组', '新分组'], '所有分组都在页签条，标签不在；无分组排第二');
   // 图标一致性：有图标的画图标；没有图标的回退成标签轮廓（和弹层里一样），不再画成圆点
   const texts = node => typeof node === 'string' ? node : Array.isArray(node) ? node.map(texts).join('')
     : (node && typeof node === 'object' ? texts(node.children) : '');
@@ -1023,12 +1023,33 @@ test('左侧栏页签条显示「全部」和所有分组（新建的分组马�
     const svg = app.find(glyph, n => n.type === 'svg').length;
     return { dot, svg, text: texts(glyph) };
   });
-  const [all, maint, grp, fresh] = iconGlyph(tree);
+  const [all, nogroup, maint, grp, fresh] = iconGlyph(tree);
+  assert.equal(all.text, '🗂', '全部仍是它的图标');
+  assert.equal(nogroup.text, '∅', '无分组有自动分组的图标');
   assert.equal(maint.text, '🔧');
   assert.equal(grp.text, '📁');
   assert.equal(fresh.dot, 0, '没有图标的分组不是圆点了');
   assert.equal(fresh.svg, 1, '没有图标的分组画标签轮廓（和弹层一致）');
-  assert.equal(all.text, '🗂', '全部仍是它的图标');
+});
+
+test('自动分组「无分组」：只看有效标签里有没有分组（只有颜色标签也算无分组）；点了只留下这些会话；再点取消', async () => {
+  const tags = [
+    { id: 't-maint', name: '维护', color: '#60A5FA', icon: '🔧', showInSidebar: true, showColor: false },
+    { id: 't-red', name: '紧急', color: '#FF3B30', icon: '', showInSidebar: false, showColor: true },
+  ];
+  const payload = { ...PAYLOAD, tags, assignments: { 's-run': ['t-maint'], 's-pin': ['t-red'], 's-idle': [], 's-hold': ['t-maint', 't-red'] } };
+  const app = await boot({ payload, catalog: VISIBLE });
+  let tree = app.draw();
+  assert.deepEqual(railItems(app, tree).map(node => node.props.title), ['全部', '无分组', '维护'], '无分组固定在第二排');
+  // 无分组 = s-pin（只有颜色标签）+ s-idle（没有标签）= 2 条（s-hold 被雪藏不计入）
+  assert.match(app.rail(tree, '无分组').props['aria-label'], /无分组，正在运行 0\/2/);
+  app.rail(tree, '无分组').props.onClick();
+  tree = app.draw();
+  assert.equal(seenIds(app), 's-pin,s-idle', '只剩没有分组标签的会话');
+  assert.equal(app.rail(tree, '无分组').props['aria-pressed'], true, '无分组高亮');
+  app.rail(tree, '无分组').props.onClick();
+  app.draw();
+  assert.equal(seenIds(app), 's-pin,s-idle,s-run,s-hold', '再点一次取消筛选');
 });
 
 test('弹出栏里直接改名 / 删除（不用打开设置页）：每行有「改名」「删除」；「等待中」没有；改名提交 update、删除要先确认再发 remove', async () => {
