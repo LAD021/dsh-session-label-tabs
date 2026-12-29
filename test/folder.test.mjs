@@ -1060,6 +1060,50 @@ test('要我把关做成真实分组（在标签库里，带 🎯）：左侧和
   assert.ok(emojiOf('维护').includes('🔧'), '维护在预览里带 emoji');
 });
 
+test('左侧栏拖拽分组顺序：拖到另一个分组上会发 reorder，整条标签库顺序跟着变（左侧 / 弹层 / 设置页同一源头）；自动入口不能拖', async () => {
+  const tags = [
+    { id: 't-maint', name: '维护', color: '#60A5FA', icon: '🔧', showInSidebar: true, showColor: false },
+    { id: 't-gate', name: '要我把关', color: '#6E6E73', icon: '🎯', showInSidebar: true, showColor: false },
+    { id: 't-red', name: '紧急', color: '#FF3B30', icon: '', showInSidebar: false, showColor: true },
+  ];
+  const app = await boot({ payload: { ...PAYLOAD, tags, assignments: {} } });
+  let tree = app.draw();
+  assert.deepEqual(railItems(app, tree).map(node => node.props.title), ['全部', '无分组', '维护', '要我把关'], '顺序 = 标签库顺序');
+  const rowOf = (t, title) => railItems(app, t).find(node => node.props.title === title);
+  assert.equal(rowOf(tree, '全部').props.draggable, undefined, '全部不能拖');
+  assert.equal(rowOf(tree, '无分组').props.draggable, undefined, '无分组不能拖');
+  assert.equal(rowOf(tree, '维护').props.draggable, true, '分组可以拖');
+  const settle = () => new Promise(resolve => setImmediate(resolve));
+  const dataTransfer = { setData() {}, getData: () => '', effectAllowed: '', dropEffect: '' };
+  const rect = { top: 0, height: 20 };
+  // 把「要我把关」拖到「维护」上半区（前面）
+  rowOf(tree, '要我把关').props.onDragStart({ stopPropagation() {}, dataTransfer });
+  tree = app.draw();
+  rowOf(tree, '维护').props.onDragOver({ preventDefault() {}, clientY: 4, dataTransfer, currentTarget: { getBoundingClientRect: () => rect } });
+  tree = app.draw();
+  const target = rowOf(tree, '维护');
+  assert.equal(target.props['data-drop'], 'before', '拖动中目标行显示插入线');
+  target.props.onDrop({ preventDefault() {}, dataTransfer });
+  await settle();
+  assert.equal(json(app.posts.at(-1)), json({ op: 'reorder', ids: ['t-gate', 't-maint', 't-red'] }), '发 reorder，整条顺序写回标签库');
+  // 拖到下半区（后面）：维护放到要我把关后面
+  tree = app.draw();
+  rowOf(tree, '维护').props.onDragStart({ stopPropagation() {}, dataTransfer });
+  tree = app.draw();
+  rowOf(tree, '要我把关').props.onDragOver({ preventDefault() {}, clientY: 16, dataTransfer, currentTarget: { getBoundingClientRect: () => rect } });
+  tree = app.draw();
+  rowOf(tree, '要我把关').props.onDrop({ preventDefault() {}, dataTransfer });
+  await settle();
+  assert.equal(json(app.posts.at(-1)), json({ op: 'reorder', ids: ['t-gate', 't-maint', 't-red'] }), '本来就在后面：顺序不变也照发同样的顺序');
+  // 键盘替代：Alt+↑ / Alt+↓ 也能挪
+  const before = app.posts.length;
+  tree = app.draw();
+  rowOf(tree, '要我把关').props.onKeyDown({ altKey: true, key: 'ArrowUp', preventDefault() {} });
+  await settle();
+  assert.equal(app.posts.length, before + 1, 'Alt+↑ 发一次 reorder');
+  assert.equal(json(app.posts.at(-1)), json({ op: 'reorder', ids: ['t-gate', 't-maint', 't-red'] }));
+});
+
 test('自动分组「无分组」：只看有效标签里有没有分组（只有颜色标签也算无分组）；点了只留下这些会话；再点取消；弹层里勾它 = 清掉分组标签', async () => {
   const tags = [
     { id: 't-maint', name: '维护', color: '#60A5FA', icon: '🔧', showInSidebar: true, showColor: false },

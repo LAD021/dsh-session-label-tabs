@@ -589,6 +589,9 @@ window.__ModuleLoader__.load({
 .yxsl-activity>span{display:block;height:100%;background:color-mix(in srgb,var(--activity-color) 75%,var(--dsw-alias-label-primary,CanvasText))}
 .yxsl-railitem:hover{background:color-mix(in srgb,currentColor 10%,transparent)}
 .yxsl-railitem.is-on{background:color-mix(in srgb,var(--tag,currentColor) 20%,transparent);box-shadow:inset 2px 0 0 var(--tag,currentColor)}
+.yxsl-railitem[draggable="true"]{cursor:grab}.yxsl-railitem.is-drag{opacity:.35}
+.yxsl-railitem[data-drop="before"]::before,.yxsl-railitem[data-drop="after"]::after{content:'';position:absolute;left:3px;right:3px;height:2px;border-radius:1px;background:var(--dsw-alias-label-primary,#888);pointer-events:none}
+.yxsl-railitem[data-drop="before"]::before{top:-1px}.yxsl-railitem[data-drop="after"]::after{bottom:-1px}
 .yxsl-railglyph{position:relative;display:grid;place-items:center;flex:none;width:16px;height:20px}
 .yxsl-running-ring{position:absolute;inset:0;pointer-events:none;color:#138982;color:light-dark(#087C80,#54D8D1)}
 .yxsl-running-ring circle{transform-origin:50% 50%;animation:yxsl-orbit 3.6s linear infinite}
@@ -1491,6 +1494,7 @@ window.__ModuleLoader__.load({
                       h('span', { style: { width: percent + '%' }, 'aria-hidden': true }));
                   };
                   // 左侧栏显示「全部」、自动分组「无分组」（第二排）和所有分组（和右键弹层同一套：真实分组都来自标签库）。
+                  // 分组顺序 = 标签库里的顺序（唯一源头）：这里直接按 state.tags 的顺序排，拖拽改的也是同一份顺序。
                   const entries = [
                     { key: '__all', name: '全部', tint: 'var(--dsw-alias-label-primary,currentColor)', icon: '🗂', active: allOn },
                     { key: '__nogroup', name: '无分组', tint: 'var(--dsw-alias-label-tertiary,#888)', icon: '📭', activityColor: '#94A3B8', active: nogroupOn },
@@ -1498,13 +1502,69 @@ window.__ModuleLoader__.load({
                   const sidebarTags = state.tags.filter(showInSidebar);
                   const activityColors = ['#4ADE80', '#2DD4BF', '#A78BFA', '#FBBF24', '#60A5FA', '#FB923C', '#F472B6'];
                   let plainIndex = 0;
-                  for (const tag of [...sidebarTags.filter(showColor), ...sidebarTags.filter(tag => !showColor(tag))]) {
+                  for (const tag of sidebarTags) {
                     const plain = !showColor(tag);
                     const fallback = plain ? activityColors[plainIndex++ % activityColors.length] : tone(tag.color);
                     const shape = tagSymbol(tag.icon);
                     const activityColor = shape ? tone(tag.color) : fallback;
-                    entries.push({ key: tag.id, name: tag.name, tint: tagTone(tag), activityColor, shape, icon: tag.icon || '', plain, active: oneOn(tag.id) });
+                    entries.push({ key: tag.id, name: tag.name, tint: tagTone(tag), activityColor, shape, icon: tag.icon || '', plain, active: oneOn(tag.id), tag: true });
                   }
+                  // 拖拽排序：把 tagId 挪到 targetId 前 / 后，整条顺序用 reorder 写回标签库（唯一源头，左侧 / 弹层 / 设置页同时跟着变）。
+                  const [dragId, setDragId] = React.useState('');
+                  const [dropAt, setDropAt] = React.useState({ id: '', after: false });
+                  const reorderTag = (fromId, toId, after) => {
+                    if (!fromId || !toId || fromId === toId) return;
+                    const ids = state.tags.map(tag => tag.id);
+                    const from = ids.indexOf(fromId);
+                    if (from < 0) return;
+                    ids.splice(from, 1);
+                    const at = ids.indexOf(toId);
+                    if (at < 0) return;
+                    ids.splice(after ? at + 1 : at, 0, fromId);
+                    void mutate({ op: 'reorder', ids });
+                  };
+                  const dragTag = (entry, direction) => {
+                    const ids = state.tags.filter(showInSidebar).map(tag => tag.id);
+                    const index = ids.indexOf(entry.key);
+                    const other = ids[index + (direction === 'up' ? -1 : 1)];
+                    if (other) reorderTag(entry.key, other, direction === 'down');
+                  };
+                  const dragProps = entry => {
+                    if (!entry.tag) return {};
+                    const dropping = dropAt.id === entry.key && dragId && dragId !== entry.key;
+                    return {
+                      draggable: true,
+                      onDragStart: event => {
+                        event.stopPropagation();
+                        try { event.dataTransfer.effectAllowed = 'move'; event.dataTransfer.setData('text/plain', entry.key); } catch { /* 旧浏览器 */ }
+                        setDragId(entry.key);
+                        setDropAt({ id: '', after: false });
+                      },
+                      onDragOver: event => {
+                        if (!dragId) return;
+                        event.preventDefault();
+                        try { event.dataTransfer.dropEffect = 'move'; } catch { /* 旧浏览器 */ }
+                        const rect = event.currentTarget?.getBoundingClientRect?.();
+                        const after = rect ? event.clientY > rect.top + rect.height / 2 : false;
+                        if (dropAt.id !== entry.key || dropAt.after !== after) setDropAt({ id: entry.key, after });
+                      },
+                      onDragLeave: () => { if (dropAt.id === entry.key) setDropAt({ id: '', after: false }); },
+                      onDrop: event => {
+                        event.preventDefault();
+                        const from = dragId || (() => { try { return event.dataTransfer.getData('text/plain'); } catch { return ''; } })();
+                        reorderTag(from, entry.key, dropAt.id === entry.key ? dropAt.after : false);
+                        setDragId('');
+                        setDropAt({ id: '', after: false });
+                      },
+                      onDragEnd: () => { setDragId(''); setDropAt({ id: '', after: false }); },
+                      onKeyDown: event => {
+                        if (!event.altKey || (event.key !== 'ArrowUp' && event.key !== 'ArrowDown')) return;
+                        event.preventDefault();
+                        dragTag(entry, event.key === 'ArrowUp' ? 'up' : 'down');
+                      },
+                      'data-drop': dropping ? (dropAt.after ? 'after' : 'before') : undefined,
+                    };
+                  };
                   const accessibleName = entry => {
                     if (entry.status) return entry.name + '，' + (counts.get(entry.key)?.total || 0) + STATUS_SUMMARY[entry.status];
                     const waiting = counts.get(entry.key)?.waiting || 0;
@@ -1532,13 +1592,15 @@ window.__ModuleLoader__.load({
                   };
                   const railRows = entries.map(entry => h('button', {
                     key: 'r:' + entry.key, type: 'button', title: entry.name, 'aria-label': accessibleName(entry), 'aria-pressed': entry.active,
-                    className: 'yxsl-railitem' + (entry.active ? ' is-on' : ''), style: { '--tag': entry.tint },
+                    className: 'yxsl-railitem' + (entry.active ? ' is-on' : '') + (entry.tag ? ' yxsl-raidtag' : '') + (dragId === entry.key ? ' is-drag' : ''),
+                    style: { '--tag': entry.tint },
                     'data-key': entry.key,
                     'aria-expanded': entry.key === '__all' ? flyoutOpen : undefined,
                     onMouseEnter: entry.key === '__all' ? () => { openFlyout(); hover.set(previewOf(entry.key)); }
                       : () => { if (flyoutOpen) closeFlyoutSoon(); },
                     onFocus: entry.key === '__all' ? openFlyout : undefined,
                     onClick: () => { commit(entry); },
+                    ...dragProps(entry),
                   }, glyph(entry), entry.status ? null : activity(entry)));
                   // 悬停在全部上时显示所有分组（状态分组 + 所有标签）
                   const allGroups = [
