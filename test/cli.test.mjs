@@ -58,24 +58,31 @@ test('find 的输出：标签写成名字，带雪藏到几点', () => {
   assert.deepEqual(formatRows(rows), ['a · 学英语 · 1小时前 · 等待中 · 雪藏到 17:00', 'b · 乙 · 0分钟前']);
 });
 
-test('find 的输出：所在文件夹手动维护标签时，标签按文件夹的写，会话自己的另列一行说明（v1.7.0，和侧栏同一条规则）', () => {
+test('find 的输出：所在文件夹手动维护标签时，标签按文件夹的写，会话自己的另列一行说明（v1.7.0，和侧栏同一条规则）；会话自己改过分组的以会话为准', () => {
   const W1 = 'w-manual-empty', W2 = 'w-manual-other';
-  const state = { tags: [{ id: 't1', name: '维护' }, { id: 't2', name: '分组' }], assignments: { a: ['t1'], b: ['t1'], c: [], d: ['t1'] },
-    folders: { [W1]: { tags: [] }, [W2]: { tags: ['t2'] } }, sessions: { workspaceOf: { a: W1, b: W2, c: W2, d: 'w-auto' } } };
+  const state = { tags: [{ id: 't1', name: '维护', showInSidebar: true }, { id: 't2', name: '分组', showInSidebar: true },
+    { id: 't3', name: '紧急', showInSidebar: false, showColor: true }],
+  assignments: { a: ['t1', 't3'], b: ['t1'], c: [], d: ['t1'], e: ['t1'] },
+  folders: { [W1]: { tags: [] }, [W2]: { tags: ['t2'] } },
+  overrides: { e: true },
+  sessions: { workspaceOf: { a: W1, b: W2, c: W2, d: 'w-auto', e: W2 } } };
   const rows = sessionRows(state, [
     { sessionId: 'a', title: '调参大系统', updatedAt: Date.now() }, { sessionId: 'b', title: '乙', updatedAt: Date.now() },
     { sessionId: 'c', title: '丙', updatedAt: Date.now() }, { sessionId: 'd', title: '丁', updatedAt: Date.now() },
+    { sessionId: 'e', title: '戊', updatedAt: Date.now() },
   ]);
   assert.deepEqual(rows.map(row => [row.sessionId, row.tags, row.ownTags]), [
-    ['a', [], ['维护']],        // 文件夹手动清空：这个会话算没有标签（用户 2026-12-18：「拿掉分组了怎么还在分组」）
-    ['b', ['分组'], ['维护']],  // 跟着文件夹换了分组，自己的「维护」收着
-    ['c', ['分组'], []],        // 自己没有标签，跟着文件夹的
-    ['d', ['维护'], undefined], // 文件夹自动汇总：就是自己的，不另列
+    ['a', ['紧急'], ['维护', '紧急']],  // 文件夹手动清空：分组不算；自己的颜色标签「紧急」永远生效
+    ['b', ['分组'], ['维护']],         // 跟着文件夹换了分组，自己的「维护」收着
+    ['c', ['分组'], []],               // 自己没有标签，跟着文件夹的
+    ['d', ['维护'], undefined],        // 文件夹自动汇总：就是自己的，不另列
+    ['e', ['维护'], undefined],        // 会话自己改过分组（overrides）：以会话自己为准，不看文件夹手动标签
   ]);
   const text = formatRows(rows);
-  assert.equal(text[0], 'a · 调参大系统 · 0分钟前 · 自己的标签 维护 暂不生效（所在文件夹手动维护标签）');
-  assert.equal(text[1], 'b · 乙 · 0分钟前 · 分组 · 自己的标签 维护 暂不生效（所在文件夹手动维护标签）');
+  assert.equal(text[0], 'a · 调参大系统 · 0分钟前 · 紧急 · 自己的标签 维护、紧急 暂不生效（跟着所在文件夹的手动标签；在会话里改分组可覆盖）');
+  assert.equal(text[1], 'b · 乙 · 0分钟前 · 分组 · 自己的标签 维护 暂不生效（跟着所在文件夹的手动标签；在会话里改分组可覆盖）');
   assert.equal(text[3], 'd · 丁 · 0分钟前 · 维护');
+  assert.equal(text[4], 'e · 戊 · 0分钟前 · 维护');
 });
 
 // ── 文件夹（工作区）：认文件夹、每个文件夹一行、find 里带文件夹摊下来的雪藏（v1.4.0）──────────

@@ -1123,6 +1123,17 @@ async function folderScenario(browser, url) {
   await context.close();
 }
 
+// 用系统 Edge。Playwright 的 msedge 通道只看得到某些安装位置；找不到时按常见路径回退（EDGE_PATH 可覆盖）。
+async function launchEdge(chromium) {
+  try { return await chromium.launch({ headless: true, channel: 'msedge' }); }
+  catch (error) {
+    const candidates = [process.env.EDGE_PATH, 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe', 'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe'].filter(Boolean);
+    const executablePath = candidates.find(path => existsSync(path));
+    if (!executablePath) throw error;
+    return chromium.launch({ headless: true, executablePath });
+  }
+}
+
 // ---------- 主流程 ----------
 let host = null, browser = null, tested = null;
 const runStart = Date.now();
@@ -1132,7 +1143,7 @@ try {
   console.log('影子宿主已就绪');
   mark('影子宿主就绪');
   const { chromium } = createRequire(import.meta.url)(pwDir);
-  browser = await chromium.launch({ headless: true, channel: 'msedge' });
+  browser = await launchEdge(chromium);
   if (process.env.DSH_FOLDER_TEST === '1') { await folderScenario(browser, host.url); reportBlanks('文件夹优先这一段之后', runStart); }
   if (process.env.DSH_TAG_VIEW_TEST === '1') await tagScenario(browser, host.url);
   else tested = await scenario(browser, host.url);

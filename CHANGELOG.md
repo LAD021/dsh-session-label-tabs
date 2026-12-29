@@ -2,6 +2,20 @@
 
 文件平铺、按版本倒序；每版写「改了什么 + 为什么」。版本号用 git tag 标记。
 
+## 1.7.11 — 2026-12-30（会话自己改过分组就覆盖所在文件夹的手动标签）
+
+用户 2026-12-30：「session-817577b8… 你查一下这个绘画为什么没有在正确的位置」「这个 session 它的分组没有正确显示」→ 确认原因后选「你把它改规则」。
+
+- **原因**：这个会话自己带着「一线研究」，但所在的文件夹 `classic-opamp-test` 手动设了「维护」（1.7.0 起文件夹手动标签会盖住会话自己的）。所以它显示在维护下。
+- **新规则**（`lib/rank.js` 的 `sessionTagIds`）：会话自己改过分组（`state.overrides[sessionId] === true`）→ 以会话自己的为准，覆盖所在文件夹的手动标签；否则所在文件夹手动设过标签就以文件夹为准，但**会话自己的颜色标签永远叠加生效**（文件夹的标签 + 自己的颜色标签）。没有覆盖时照旧跟着文件夹。
+  - `lib/store.js`：`assign` 改的是**分组**（`showInSidebar !== false` 或「等待中」）时置 `overrides[sessionId] = true`，颜色标签不置；`create` 带 `sessionId` 建的是分组也置；`clear` 撤掉；新增 `followFolder`（`{op:"followFolder", sessionId}`）撤掉、改回跟随文件夹；`remove` 删掉某会话最后的分组时把它的覆盖一并撤掉（不留空 `overrides`）。
+  - `client.js`：`tagsOf` 把 `overrides` 和各颜色标签交给 `sessionTagIds`；顶部乐观叠加层同步置覆盖（点分组立刻生效，不等请求回来）；标签选择器文案分三种（跟着文件夹 / 已覆盖 / 自动汇总）；会话弹层底部在「已覆盖 + 文件夹手动」时出现「改回跟随文件夹」；设置页的「跟文件夹」标记只给真正跟着文件夹的分组（覆盖的会话可以取消关联）。
+  - 新会话自动跟随当前分组打的标签现在在手动文件夹里也能落位（靠同一个覆盖标记）。
+- 命令行：`lib/cli.js` 的 `find` 按新规则算有效标签（颜色标签叠加）；`scripts/labels.mjs` 新增 `follow <sessionId|this>`，`tag` 打分组时提示「以会话为准」，文件夹打标提示改成「里面的会话都算带上；单独改过分组的会话除外」。
+- 测试：127 条（+6：rank 覆盖/颜色标签、store 覆盖标记全路径、cli find 覆盖、folder e2e 用例：统计筛选 / 弹层文案与菜单 / 设置页继承标记）；端到端重新跑。
+- 文档：README「文件夹以自己为准」一节、新会话默认标签的注释、HTTP API 表（`assign` / `clear` / `followFolder`）、CLI 清单；技能文档 `skills/dsh-session-labels/SKILL.md`。
+- 线上数据：给会话 `session-817577b8-ac6e-48c2-9bec-a78724228bc6` 补上覆盖标记（`assign` 分组「一线研究」），它回到「一线研究」下。
+
 ## 1.7.10 — 2026-12-29（全量测试对齐 + 修功能和界面不一致）
 
 用户 2026-12-29：「把所有的功能都测一下，看一下表都对不对。我发现你现在功能和界面不一致」。改动：`client.js`、`scripts/e2e.mjs`、`scripts/e2e-new-session.mjs`、README / palette、新增单测。

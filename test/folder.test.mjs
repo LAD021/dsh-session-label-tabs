@@ -1241,3 +1241,111 @@ test('弹出栏里直接改名 / 删除（不用打开设置页）：每行有�
   await settle(); await settle();
   assert.equal(json(app.posts.at(-1)), json({ op: 'remove', id: 't-red' }), '确认后才发 remove');
 });
+
+// ── 1.7.11：会话自己改过分组就以会话自己为准，覆盖所在文件夹的手动标签 ─────────────────────────────
+// 用户 2026-12-30：「这个 session 它的分组没有正确显示」——会话 817577b8 自己带「一线研究」，
+// 所在文件夹 classic-opamp-test 手动设了「维护」，旧规则下会话被文件夹盖住。改为：会话改过分组就覆盖文件夹。
+test('会话改过分组（overrides）就覆盖所在文件夹的手动标签：统计、筛选、文件夹都按会话自己的分组走；没改过的照旧跟着文件夹', async () => {
+  const tags = [
+    { id: 't-maint', name: '维护', color: '#60A5FA', icon: '🔧', showInSidebar: true, showColor: false },
+    { id: 't-other', name: '一线研究', color: '#FF3B30', icon: '🔬', showInSidebar: true, showColor: false },
+  ];
+  const catalog = { ...VISIBLE, workspaces: { 'w-idle': { title: '闲着的文件夹' }, 'w-run': { title: '在跑的文件夹' } } };
+  const payload = { ...PAYLOAD, tags,
+    assignments: { 's-run': ['t-maint'], 's-idle': ['t-other'] },
+    folders: { 'w-idle': { tags: ['t-maint'] } },
+    overrides: { 's-idle': true } };
+  const app = await boot({ payload, catalog });
+  let tree = app.draw();
+  // 维护：只有 s-run（s-idle 有覆盖，不再跟着文件夹的维护）；一线研究：s-idle
+  assert.equal(app.rail(tree, '维护').props['aria-label'], '维护，正在运行 0/1（0%），已雪藏 1 条不计入', '统计里 s-idle 不算维护');
+  assert.equal(app.rail(tree, '一线研究').props['aria-label'], '一线研究，正在运行 0/1（0%），已雪藏 1 条不计入', 's-idle 算在一线研究里');
+  app.rail(tree, '一线研究').props.onClick();
+  tree = app.draw();
+  assert.equal(sorted(app.props().useSessions(value => value.ids)), 's-idle', '筛一线研究只剩 s-idle');
+  assert.ok(!(app.hideRule(tree) ?? '').includes('workspace:w-idle'), 's-idle 所在文件夹留着');
+  assert.ok((app.hideRule(tree) ?? '').includes('workspace:w-run'), '没命中的文件夹藏起来');
+  app.rail(tree, '维护').props.onClick();
+  tree = app.draw();
+  assert.equal(sorted(app.props().useSessions(value => value.ids)), 's-run', '筛维护：有覆盖的 s-idle 不跟着文件夹进来');
+  // 没有覆盖的会话照旧跟着文件夹的手动标签：新的 folder 夹具里 s-pin 在 w-pin（无手动标签），不受影响
+  const plain = await boot({ payload: { ...payload, overrides: {} }, catalog });
+  tree = plain.draw();
+  assert.equal(plain.rail(tree, '维护').props['aria-label'], '维护，正在运行 0/2（0%），已雪藏 1 条不计入', '没有覆盖：s-idle 照旧跟着文件夹算维护');
+});
+
+test('会话弹层文案：跟着文件夹 / 已覆盖两种说明；覆盖的会话菜单里有「改回跟随文件夹」，点了发 followFolder', async () => {
+  const tags = [
+    { id: 't-maint', name: '维护', color: '#60A5FA', icon: '🔧', showInSidebar: true, showColor: false },
+    { id: 't-other', name: '一线研究', color: '#FF3B30', icon: '🔬', showInSidebar: true, showColor: false },
+  ];
+  const catalog = { ...VISIBLE, workspaces: { 'w-idle': { title: '闲着的文件夹' }, 'w-run': { title: '在跑的文件夹' } } };
+  const payload = { ...PAYLOAD, tags,
+    assignments: { 's-run': ['t-maint'], 's-idle': ['t-other'] },
+    folders: { 'w-idle': { tags: ['t-maint'] }, 'w-run': { tags: ['t-maint'] } },
+    overrides: { 's-idle': true } };
+  const app = await boot({ payload, catalog });
+  app.draw();
+  const settle = () => new Promise(resolve => setImmediate(resolve));
+  // 有覆盖的会话：说明以自己为准；菜单底部有「改回跟随文件夹」
+  const overridden = app.paint('contextMenu.content:' + NS, { sessionId: 's-idle', displayTitle: '闲着的会话' });
+  assert.ok(JSON.stringify(overridden).includes('以会话自己为准（不跟随文件夹「闲着的文件夹」）'), '说明以会话为准');
+  const menu = app.registrations.find(item => item.target === NS);
+  const items = menu.resolve({ sessionId: 's-idle' });
+  const follow = items.find(item => item.id === 'follow');
+  assert.ok(follow, '有「改回跟随文件夹」');
+  assert.equal(follow.label, '改回跟随文件夹');
+  follow.run();
+  await settle(); await settle();
+  assert.equal(json(app.posts.at(-1)), json({ op: 'followFolder', sessionId: 's-idle' }), '点了发 followFolder');
+  // 没覆盖、文件夹是手动的会话：说明跟着文件夹；菜单没有「改回跟随文件夹」
+  const following = app.paint('contextMenu.content:' + NS, { sessionId: 's-run', displayTitle: '在跑的会话' });
+  assert.ok(JSON.stringify(following).includes('跟着文件夹「在跑的文件夹」· 在这里改分组就改成以会话自己为准'), '说明跟着文件夹');
+  assert.equal(menu.resolve({ sessionId: 's-run' }).some(item => item.id === 'follow'), false, '没覆盖时没有「改回跟随文件夹」');
+  // 文件夹不是手动的会话：保持原来的文案
+  const auto = await boot({ payload: { ...payload, folders: {} }, catalog });
+  auto.draw();
+  const free = auto.paint('contextMenu.content:' + NS, { sessionId: 's-run', displayTitle: '在跑的会话' });
+  assert.ok(JSON.stringify(free).includes('两栏都能多选'), '自动汇总的文件夹不需要说明');
+});
+
+test('设置页：手动文件夹里已覆盖的会话不标「跟文件夹」、可以取消关联；跟着文件夹的照旧标「跟文件夹」', async () => {
+  const tags = [
+    { id: 't-maint', name: '维护', color: '#60A5FA', icon: '🔧', showInSidebar: true, showColor: false },
+    { id: 't-other', name: '一线研究', color: '#FF3B30', icon: '🔬', showInSidebar: true, showColor: false },
+  ];
+  const payload = { ...PAYLOAD, tags,
+    assignments: { 's-run': ['t-maint'], 's-idle': ['t-other'], 's-pin': ['t-maint'] },
+    folders: { 'w-idle': { tags: ['t-maint'] } },
+    overrides: { 's-idle': true } };
+  const app = await boot({ payload, catalog: VISIBLE });
+  app.draw();
+  let settings = app.paint('settings.section:');
+  const counts = app.find(settings, node => node.type === 'button' && String(node.props?.className || '').includes('yxsl-count'));
+  assert.equal(counts.length, 2, '维护、一线研究各一个计数按钮');
+  const countText = node => node.children.filter(child => typeof child === 'string').join('');
+  // 维护：s-run、s-pin 自己的；s-idle 有覆盖，只算一线研究
+  assert.equal(countText(counts[0]), '2 个会话关联', '维护：只算自己带的，不含已覆盖的 s-idle');
+  assert.equal(countText(counts[1]), '1 个会话关联', '一线研究：只有 s-idle');
+  // 展开一线研究：s-idle 是覆盖的，可以取消关联
+  counts[1].props.onClick();
+  settings = app.paint('settings.section:');
+  const otherCards = app.find(settings, node => String(node.props?.className || '').split(' ').includes('yxsl-sessions'));
+  assert.equal(otherCards.length, 1, '只展开了一线研究');
+  const otherRows = app.find(otherCards[0], node => String(node?.className || '').split(' ').includes('yxsl-session'));
+  assert.equal(otherRows.length, 1);
+  assert.equal(app.find(otherRows[0], node => String(node?.className || '').includes('yxsl-unlink')).length, 1, '覆盖的会话可以取消关联');
+  assert.equal(JSON.stringify(otherRows[0]).includes('跟文件夹'), false, '覆盖的会话不标「跟文件夹」');
+  // 没覆盖、跟着文件夹的会话：标「跟文件夹」、不给取消关联
+  const followed = await boot({ payload: { ...payload, assignments: { 's-run': ['t-maint'], 's-pin': ['t-maint'] }, overrides: {} }, catalog: VISIBLE });
+  followed.draw();
+  settings = followed.paint('settings.section:');
+  const followedCounts = followed.find(settings, node => node.type === 'button' && String(node.props?.className || '').includes('yxsl-count'));
+  followedCounts[0].props.onClick();   // 展开维护（s-idle 在手动文件夹 w-idle 里、没覆盖）
+  settings = followed.paint('settings.section:');
+  const sessions = followed.find(settings, node => String(node?.className || '').split(' ').includes('yxsl-session'));
+  const inheritedRow = sessions.find(node => JSON.stringify(node).includes('闲着的会话'));
+  assert.ok(inheritedRow, '跟着文件夹的 s-idle 列在维护下');
+  assert.equal(JSON.stringify(inheritedRow).includes('跟文件夹'), true, '标了「跟文件夹」');
+  assert.equal(followed.find(inheritedRow, node => String(node?.className || '').includes('yxsl-unlink')).length, 0, '跟着文件夹的不给取消关联');
+});

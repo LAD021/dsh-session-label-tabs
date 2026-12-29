@@ -164,3 +164,53 @@ test('文件夹置顶：folderPin 写 / 撤；和标签、雪藏存在同一个�
   assert.equal('folders' in reduce(pinned, { op: 'folderPin', workspaceId: WA, pinned: false }), false);
   assert.throws(() => reduce(base(), { op: 'folderPin', workspaceId: WA, pinned: 'yes' }), /布尔/);
 });
+
+// ── 会话级覆盖（overrides）：会话自己改过分组就以自己为准，覆盖所在文件夹的手动标签（v1.7.11）──
+test('会话自己改分组：assign 分组时置覆盖标记；颜色标签不动；clear / followFolder 撤掉', () => {
+  const S = 'session-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+  const s2 = { ...base(), tags: [...base().tags, { id: 't4', name: '紧急', color: '#FF3B30', icon: '', showInSidebar: false, showColor: true }] };
+  const grouped = reduce(s2, { op: 'assign', id: 't2', sessionId: S, enabled: true });
+  assert.deepEqual(grouped.overrides, { [S]: true }, '打分组：这个会话以自己为准');
+  assert.deepEqual(grouped.assignments[S], ['t1', 't2']);
+  // 颜色标签（showInSidebar:false）不算分组：不置覆盖
+  const s3 = { ...s2, assignments: {} };
+  const colored = reduce(s3, { op: 'assign', id: 't4', sessionId: S, enabled: true });
+  assert.equal('overrides' in colored, false, '颜色标签不置覆盖');
+  assert.deepEqual(colored.assignments[S], ['t4']);
+  // 取掉分组也算「会话自己改过」：仍然置覆盖
+  const ungrouped = reduce(grouped, { op: 'assign', id: 't2', sessionId: S, enabled: false });
+  assert.deepEqual(ungrouped.overrides, { [S]: true }, '去掉分组也是会话自己的决定');
+  // followFolder：撤掉覆盖；没有覆盖了不留空对象
+  const followed = reduce(grouped, { op: 'followFolder', sessionId: S });
+  assert.equal('overrides' in followed, false, '改回跟随文件夹，不留空 overrides');
+  assert.deepEqual(followed.assignments[S], ['t1', 't2'], '自己的标签本身不删');
+  // clear：清掉自己的标签，覆盖也一并撤掉
+  const cleared = reduce(grouped, { op: 'clear', sessionId: S });
+  assert.equal('overrides' in cleared, false);
+  assert.equal(S in cleared.assignments, false);
+  // 校验：会话 id 太短不收
+  assert.throws(() => reduce(base(), { op: 'followFolder', sessionId: 'session-1' }), /会话 ID 太短/);
+});
+
+test('删除标签：删掉的是某个会话唯一的分组时，它的覆盖标记一并撤掉；还有别的分组就保留', () => {
+  const S = 'session-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+  const only = reduce({ ...base(), assignments: { [S]: [] } }, { op: 'assign', id: 't2', sessionId: S, enabled: true });
+  assert.deepEqual(only.overrides, { [S]: true });
+  const gone = reduce(only, { op: 'remove', id: 't2' });
+  assert.equal('overrides' in gone, false, '唯一的分组被删了：覆盖标记撤掉，回到跟随文件夹');
+  assert.equal(S in gone.assignments, false);
+  // 会话还有别的分组（t1）：删掉 t2 后覆盖还在
+  const both = reduce({ ...base(), assignments: { [S]: [] } }, { op: 'assign', id: 't1', sessionId: S, enabled: true });
+  const more = reduce(both, { op: 'assign', id: 't2', sessionId: S, enabled: true });
+  const kept = reduce(more, { op: 'remove', id: 't2' });
+  assert.deepEqual(kept.overrides, { [S]: true }, '还留着自己的分组 t1：覆盖保留');
+  assert.deepEqual(kept.assignments[S], ['t1']);
+});
+
+test('在会话上新建分组并打标：置覆盖标记；新建颜色标签不置', () => {
+  const S = 'session-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+  const made = reduce(base(), { op: 'create', name: '新分组', color: '#60A5FA', showInSidebar: true, showColor: false, sessionId: S }, () => 't9');
+  assert.deepEqual(made.overrides, { [S]: true });
+  const label = reduce(base(), { op: 'create', name: '新标签', color: '#FF3B30', showInSidebar: false, showColor: true, sessionId: S }, () => 't9');
+  assert.equal('overrides' in label, false);
+});

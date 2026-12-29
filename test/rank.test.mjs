@@ -183,7 +183,7 @@ test('文件夹雪藏摊到会话上：会话沉到「雪藏」段（先解锁�
   assert.equal(sessionBand(item('old', 100), { snoozes, now: NOW + 3000 }), 1);
 });
 
-test('有效标签：文件夹 = 手动设的，否则里面会话标签的并集；会话 = 所在文件夹手动设过就以文件夹为准（空也算），否则自己的', () => {
+test('有效标签：文件夹 = 手动设的，否则里面会话标签的并集；会话 = 所在文件夹手动设过就以文件夹为准（空也算），否则自己的；会话改过分组（overrides）以自己为准', () => {
   const assignments = { a1: ['t1', 't2'], a2: ['t2'], a3: [] };
   assert.deepEqual(folderTagIds({ folders: {}, assignments, workspaceId: 'w-a', sessionIds: ['a1', 'a2', 'a3'] }), ['t1', 't2'], '自动汇总：并集、去重');
   assert.deepEqual(folderTagIds({ folders: { 'w-a': { tags: ['t3', 't1'] } }, assignments, workspaceId: 'w-a', sessionIds: ['a1'] }), ['t3', 't1'], '手动设过就用手动的，不再看会话');
@@ -201,6 +201,15 @@ test('有效标签：文件夹 = 手动设的，否则里面会话标签的并�
   // 改回自动汇总（folders 里不再是数组）：会话自己的标签回来，数据一直都在
   assert.deepEqual(assignments.a1, ['t1', 't2'], '收着的标签没被改');
   assert.deepEqual(sessionTagIds({ folders: { 'w-a': {} }, assignments, sessionId: 'a1', workspaceId: 'w-a' }), ['t1', 't2'], '改回自动汇总后回来');
+  // 会话自己改过分组（overrides 里为 true）：以会话自己为准，覆盖所在文件夹的手动标签（用户 2026-12-30）
+  assert.deepEqual(sessionTagIds({ folders: { 'w-a': { tags: ['t3'] } }, assignments, overrides: { a1: true }, sessionId: 'a1', workspaceId: 'w-a' }), ['t1', 't2'], '会话有覆盖：不看文件夹的手动标签');
+  assert.deepEqual(sessionTagIds({ folders: { 'w-a': { tags: [] } }, assignments, overrides: { a1: true }, sessionId: 'a1', workspaceId: 'w-a' }), ['t1', 't2'], '文件夹手动清空也一样被会话覆盖');
+  assert.deepEqual(sessionTagIds({ folders: { 'w-a': { tags: ['t3'] } }, assignments, overrides: { a2: true }, sessionId: 'a2', workspaceId: 'w-a' }), ['t2'], '覆盖的会话只到它自己，别的会话照旧跟着文件夹');
+  // 文件夹手动设过时，会话自己的颜色标签（不过分组）永远生效、叠加在文件夹的标签后面
+  const isGroup = id => id !== 'c1';
+  assert.deepEqual(sessionTagIds({ folders: { 'w-a': { tags: ['t3'] } }, assignments: { a4: ['t1', 'c1'] }, isGroup, sessionId: 'a4', workspaceId: 'w-a' }), ['t3', 'c1'], '文件夹的分组 + 自己的颜色标签 c1');
+  assert.deepEqual(sessionTagIds({ folders: { 'w-a': { tags: [] } }, assignments: { a4: ['t1', 'c1'] }, isGroup, sessionId: 'a4', workspaceId: 'w-a' }), ['c1'], '文件夹清空分组，颜色标签还在');
+  assert.deepEqual(sessionTagIds({ folders: { 'w-a': { tags: ['t3'] } }, assignments: { a4: ['t1', 'c1'] }, overrides: { a4: true }, isGroup, sessionId: 'a4', workspaceId: 'w-a' }), ['t1', 'c1'], '有覆盖时全按自己的（分组 + 颜色标签）');
 });
 
 test('rankFolders：文件夹自己置顶的排在所有文件夹前面；自己雪藏的落在「雪藏」段，里面的会话不再决定它在哪一段', () => {

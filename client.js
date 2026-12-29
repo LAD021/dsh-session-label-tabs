@@ -36,10 +36,16 @@ window.__ModuleLoader__.load({
     const idsFor = (state, id) => own(state.assignments, id) ? state.assignments[id] : [];
     // 文件夹（工作区）手动打的标签；没手动设过（自动汇总）返回 null。
     const folderManual = (state, workspaceId) => Array.isArray(state.folders?.[workspaceId]?.tags) ? state.folders[workspaceId].tags : null;
+    // 会话自己改过分组（覆盖所在文件夹的手动标签）：见 lib/store.js 的 overrides。
+    const overridden = (state, id) => state?.overrides?.[id] === true;
+    // 一个标签 id 是不是分组（分组 = 进左侧栏、只做归类；不是分组 = 只上色的标签）。
+    const tagIsGroup = (state, id) => { const tag = state?.tags?.find(item => item.id === id); return !!tag && tagKind(tag) === 'group'; };
     // 会话的有效标签。规则只有一份，在 lib/rank.js 的 sessionTagIds（内联在下面）：
-    // 所在文件夹手动设过标签（清空也算）就以文件夹为准，里面的会话跟着文件夹走；否则是会话自己的。不给文件夹就只看自己的。
+    // 会话自己改过分组（overrides）就以会话自己的为准；否则所在文件夹手动设过标签（清空也算）就以文件夹为准
+    // （文件夹的标签 + 会话自己的颜色标签）；否则是会话自己的。不给文件夹就只看自己的。
     function tagsOf(state, id, workspaceId) {
-      return sessionTagIds({ folders: state.folders, assignments: state.assignments, sessionId: id, workspaceId });
+      return sessionTagIds({ folders: state.folders, assignments: state.assignments, overrides: state.overrides, sessionId: id, workspaceId,
+        isGroup: tagId => tagIsGroup(state, tagId) });
     }
     // 宿主半边支持文件夹标签 / 雪藏 / 置顶：快照里带 folders 这一块才算（旧宿主不带）。
     const foldersSupported = state => !!state && typeof state.folders === 'object' && state.folders !== null;
@@ -226,7 +232,7 @@ window.__ModuleLoader__.load({
 
     /**
      * 文件夹的有效标签：手动设过就用手动的，否则是里面会话标签的并集。
-     * 手动设过之后，里面会话的有效标签也是这个列表（见 sessionTagIds）。
+     * 手动设过之后，里面没单独改过分组的会话有效标签也是这个列表（见 sessionTagIds / overrides）。
      * @param sessionIds 这个文件夹里的会话
      * @returns 标签 id 数组（去重）；一个都没有返回空数组
      */
@@ -240,15 +246,23 @@ window.__ModuleLoader__.load({
 
     /**
      * 会话的有效标签。
-     * 所在文件夹手动设过标签（数组；空数组也算）→ 以文件夹为准：就是这个列表，会话自己的先收着。
+     * 会话自己改过分组（overrides[sessionId] === true，比如手动在弹层里勾、或新会话自动跟随当前分组）
+     *   → 以会话自己的为准（覆盖所在文件夹的手动标签）。
+     * 否则所在文件夹手动设过标签（数组；空数组也算）→ 以文件夹为准：文件夹的标签 + 会话自己的颜色标签。
      *   用户 2026-12-18：「异步算法我已经拿掉分组了怎么还在分组」——在文件夹上拿掉的，里面的会话不该还留在那个分组里。
-     *   会话自己的标签不删，文件夹改回自动汇总（folders 里不再是数组）就回来。
+     *   会话自己的分组标签不删，改回自动汇总（folders 里不再是数组）或「跟随文件夹」就回来。
      * 文件夹是自动汇总、或者没有文件夹 → 会话自己的。
+     * @param isGroup 判断一个标签 id 是不是分组（不是分组 = 只上色的标签，总是叠加生效）；不传则不做颜色标签叠加
      * @returns 标签 id 数组（去重）
      */
-    function sessionTagIds({ folders, assignments = {}, sessionId, workspaceId }) {
+    function sessionTagIds({ folders, assignments = {}, overrides = {}, sessionId, workspaceId, isGroup }) {
+      const own = assignments[sessionId] ?? [];
       const manual = folderManualTags(folders, workspaceId);
-      return [...new Set(manual ?? assignments[sessionId] ?? [])];
+      if (manual && overrides?.[sessionId] !== true) {
+        const labels = typeof isGroup === 'function' ? own.filter(id => !isGroup(id)) : [];
+        return [...new Set([...manual, ...labels])];
+      }
+      return [...new Set(own)];
     }
 
     /**
@@ -522,8 +536,9 @@ window.__ModuleLoader__.load({
           updatedAt: session?.updatedAt || 0,
           workspace: session?.workspace || '',
           state: gone ? 'deleted' : archived.has(id) ? 'archived' : 'active',
-          // 所在文件夹手动维护标签时，这一条是跟着文件夹来的：改会话自己的标签不生效，列表里也不给「取消关联」
-          inherited: workspaceId ? folderManual(state, workspaceId) !== null : false,
+          // 这一条是跟着文件夹来的（文件夹手动维护分组、会话也没单独改过分组，且列的是分组）：不给「取消关联」。
+          // 颜色标签是会话自己的，永远可以在这里取消。
+          inherited: workspaceId ? folderManual(state, workspaceId) !== null && !overridden(state, id) && tagIsGroup(state, tagId) : false,
         };
       }).sort((a, b) => Number(a.state !== 'active') - Number(b.state !== 'active') || b.updatedAt - a.updatedAt || a.title.localeCompare(b.title, 'zh'));
     }
@@ -681,12 +696,15 @@ window.__ModuleLoader__.load({
         function applyOverlay(state) {
           if (!pendingAssigns.size) return state;
           const assignments = { ...state.assignments };
+          const overrides = { ...state.overrides };
           for (const { sessionId, id, enabled } of pendingAssigns.values()) {
             const tags = new Set(own(assignments, sessionId) ? assignments[sessionId] : []);
             if (enabled) tags.add(id); else tags.delete(id);
             if (tags.size) assignments[sessionId] = [...tags]; else delete assignments[sessionId];
+            // 和服务端 assign 同一个口径：改的是分组标签，这个会话立刻以自己为准（不等请求回来再变）
+            if (tagIsGroup(state, id)) overrides[sessionId] = true;
           }
-          return { ...state, assignments };
+          return { ...state, assignments, overrides };
         }
         function setData(next) {
           if (!alive || next.revision <= serverState.revision) return;
@@ -1014,7 +1032,7 @@ window.__ModuleLoader__.load({
               h('label', { className: 'yxsl-fieldhead' }, h('span', { className: 'yxsl-label' }, '文件夹优先'),
                 h('input', { type: 'checkbox', checked: folderOn, onChange: event => setFolder(event.target.checked) })),
               h('p', { className: 'yxsl-muted' }, '侧栏按文件夹（工作区）分组时生效。文件夹行显示在跑、等你处理的数量；文件夹和会话走同一条排序阶梯（自己置顶的 → 里面有置顶会话的 → 久没动的 → 在跑的 → 雪藏的 → 空的）；点标签页签时，没有命中会话的文件夹不显示；里面有会话在跑或等你处理的文件夹自动展开，停下来后收回去，你手动开合过的不动。'),
-              h('p', { className: 'yxsl-muted' }, '文件夹也有自己的标签：默认是里面会话标签的并集（自动汇总），右键文件夹 → 标签改过之后以手动为准，里面的会话都算带上；右键文件夹 → 置顶，排在最前面。')),
+              h('p', { className: 'yxsl-muted' }, '文件夹也有自己的标签：默认是里面会话标签的并集（自动汇总），右键文件夹 → 标签改过之后以手动为准，里面的会话都算带上；某个会话在弹层里改过分组后以会话自己为准（弹层底部「改回跟随文件夹」恢复）；右键文件夹 → 置顶，排在最前面。')),
             h('div', { className: 'yxsl-field' },
               h('div', { className: 'yxsl-fieldhead' }, h('span', { className: 'yxsl-label' }, '新会话默认标签')),
               h('p', { className: 'yxsl-muted' }, '新会话自动打默认标签「' + DEFAULT_TAG + '」（库里还在的话）；如果当前正停在某个分组下新建，新会话默认放进这个分组。不用了在会话上右键取消。')),
@@ -1206,14 +1224,21 @@ window.__ModuleLoader__.load({
           const noGroupRow = autoRow('__nogroup', '无分组', noGroupChecked, clearGroups, '📭');
           const groupRows = [noGroupRow, ...groups.map(row)];
           const labelRows = labels.length ? labels.map(row) : h('p', { className: 'yxsl-muted yxsl-pickercolhint' }, '还没有标签');
-          // 这个会话所在的文件夹手动维护标签时，它的有效标签是文件夹的（见 tagsOf）：在选择器里说清楚，免得以为改了没生效
+          // 会话所在文件夹手动维护标签时：没单独改过分组的会话跟着文件夹走；在会话上改分组就改成以会话为主（覆盖标记）。
           const catalog = useSource(sessions);
           const seat = isFolder ? '' : catalog.workspaceOf?.[sessionId];
-          const follows = seat && folderManual(state, seat) !== null ? (catalog.workspaces?.[seat]?.title || '所在文件夹') : '';
+          const manualSeat = !!seat && folderManual(state, seat) !== null;
+          const follows = manualSeat ? (catalog.workspaces?.[seat]?.title || '所在文件夹') : '';
+          const mine = !isFolder && overridden(state, sessionId);
+          const sessionHint = mine && manualSeat
+            ? `以会话自己为准（不跟随文件夹「${follows}」）· 菜单底部「改回跟随文件夹」恢复`
+            : manualSeat
+              ? `跟着文件夹「${follows}」· 在这里改分组就改成以会话自己为准`
+              : '两栏都能多选 · 每次修改立即保存';
           return h('div', { ref: boxRef, className: 'yxsl yxsl-filter yxsl-tagpicker', 'aria-label': isFolder ? '修改文件夹标签' : '修改会话标签' },
             h('div', { className: 'yxsl-filterlabel' }, isFolder
-              ? (manual ? '手动维护的标签 · 里面的会话都以这里为准 · 每次修改立即保存' : '自动汇总自文件夹里的会话 · 改一下就改成手动，之后里面的会话跟着文件夹走')
-              : (follows ? `以所在文件夹「${follows}」为准 · 这里改的是它自己的标签，文件夹改回「自动汇总」后才生效` : '两栏都能多选 · 每次修改立即保存')),
+              ? (manual ? '手动维护的标签 · 里面的会话都算带上（单独改过分组的会话除外）· 每次修改立即保存' : '自动汇总自文件夹里的会话 · 改一下就改成手动，之后里面的会话跟着文件夹走')
+              : sessionHint),
             h('div', { className: 'yxsl-pickercols' },
               column('分组', '进左侧栏，用来过滤', groupRows),
               column('标签', '只上色，不进左侧栏', labelRows)));
@@ -1312,9 +1337,14 @@ window.__ModuleLoader__.load({
                 { id: 'done', label: '完成', afterContent: true, run: () => {} },
               ];
             }
+            const state = data.getSnapshot();
+            const seat = sessions.getSnapshot().workspaceOf?.[sessionId];
+            const followsFolder = !!seat && folderManual(state, seat) !== null && overridden(state, sessionId);
             return [
               ...createItems({ sessionId }),
-              ...(idsFor(data.getSnapshot(), sessionId).length ? [{ id: 'clear', label: '清除此会话标签', afterContent: true, disabled: status.pending,
+              ...(followsFolder ? [{ id: 'follow', label: '改回跟随文件夹', afterContent: true, disabled: status.pending,
+                run: async () => { await mutate({ op: 'followFolder', sessionId }); } }] : []),
+              ...(idsFor(state, sessionId).length ? [{ id: 'clear', label: '清除此会话标签', afterContent: true, disabled: status.pending,
                 run: async () => { await mutate({ op: 'clear', sessionId }); } }] : []),
               { id: 'done', label: '完成', afterContent: true, run: () => {} },
             ];

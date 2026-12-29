@@ -142,6 +142,19 @@ async function storeState() {
  *  - 停在某个分组下新建：新会话默认带上这个分组；
  *  - 别的会话一个都不动；创建 / 复用 / 第一条消息落地照旧要过。
  */
+// 隔离 home 不带凭据，官方会弹「开始使用」引导弹层并盖住侧栏按钮：点它的「关闭」按钮。找不到就算了。
+async function dismissOnboarding(page) {
+  const dialog = page.locator('[role="presentation"]:has-text("开始使用"), [role="dialog"]:has-text("开始使用")');
+  try {
+    if (await dialog.count() === 0) return false;
+    const close = dialog.getByRole('button', { name: '关闭' }).first();
+    if (await close.count() > 0) await close.click({ timeout: 3000 });
+    else await page.keyboard.press('Escape');
+    await sleep(800);
+    return true;
+  } catch { return false; }
+}
+
 async function scenario(browser, url, baseline, { name }) {
   const context = await browser.newContext({ viewport: { width: 1600, height: 1000 } });
   const page = await context.newPage();
@@ -158,18 +171,20 @@ async function scenario(browser, url, baseline, { name }) {
     await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 60000 });
     await page.locator('.yxsl-railitem').first().waitFor({ timeout: 90000 });
     await sleep(6000);
+    await dismissOnboarding(page);
     // 启动时选中的那个空白会话（可能是客户端刚建的，也可能复用了早就存在的）：先在里面发一条，它才不会再被「新建会话」复用
     const bootPicked = (await snap()).picked[0]?.id ?? null;
     // 页面偶尔还没把输入框画出来：等不到就点一次「新建会话」再找
     const box = page.locator('[contenteditable="true"]').first();
     try { await box.click({ timeout: 15000 }); }
-    catch { await page.locator('button[aria-label="新建会话"]').first().click(); await sleep(3000); await box.click({ timeout: 15000 }); }
+    catch { await dismissOnboarding(page); await page.locator('button[aria-label="新建会话"]').first().click(); await sleep(3000); await box.click({ timeout: 15000 }); }
     await box.type('占位', { timeout: 8000 });
     await box.press('Enter');
     await sleep(4000);
     // 等这一轮收尾（隔离 home 不带凭据，一定以 error 结束）。没收尾就点「新建」，可能又被当成空白会话复用
     for (let i = 0; bootPicked && i < 15 && !sessionEvents(bootPicked).some(e => e.type === 'turn/end'); i++) await sleep(2000);
     await sleep(1500);
+    await dismissOnboarding(page);
     const startup = newSessions();
     baseline = new Set([...baseline, ...startup]);
     const state = await storeState();
@@ -197,11 +212,13 @@ async function scenario(browser, url, baseline, { name }) {
     // 用侧栏顶部的「新建会话」按钮建（隔离 home 里没有别的带日志会话，按分组筛选后文件夹行会被全藏起来，用文件夹行上的按钮点不到）
     const create = page.locator('button[aria-label="新建会话"]').first();
     if (await create.count() === 0) throw new Error('侧栏顶部没有「新建会话」按钮');
+    await dismissOnboarding(page);
     await create.click();
     await sleep(5000);
     const afterOpen = await snap();
     const created = newSessions();
     check('停在分组页签时点「新建会话」：新会话被选中、输入框可编辑', afterOpen.picked[0]?.text === '新会话' && afterOpen.composer && created.length === 1, `页签「${tagName}」，新建 ${created.length} 个，选中 ${JSON.stringify(afterOpen.picked)}`);
+    await dismissOnboarding(page);
     await create.click();
     await sleep(4000);
     check('再点一次「新建会话」复用同一个空白会话，不再新建', newSessions().length === created.length, `新建数 ${created.length}`);
@@ -220,9 +237,25 @@ async function scenario(browser, url, baseline, { name }) {
     check('控制台没有「new session failed」', !consoleLines.some(line => /new session failed/.test(line)), consoleLines.filter(l => /failed/.test(l)).slice(0, 2).join(' | '));
     return new Set([...baseline, ...newSessions()]);
   } catch (error) {
-    check(`场景 ${name} 跑完`, false, String(error?.message ?? error).slice(0, 300));
+    try {
+      const shot = join(tmpdir(), 'dsh-e2e-newsession-fail.png');
+      await page.screenshot({ path: shot });
+      const dialogs = await page.evaluate(() => [...document.querySelectorAll('[role="dialog"], [role="presentation"], [role="alertdialog"]')].map(el => ({ text: (el.textContent || '').trim().slice(0, 120), buttons: [...el.querySelectorAll('button')].map(b => (b.getAttribute('aria-label') || b.textContent || '').trim().slice(0, 40)) })).filter(d => d.text));
+      check(`场景 ${name} 跑完`, false, String(error?.message ?? error).slice(0, 1200) + ' | 截图 ' + shot + ' | 弹窗 ' + JSON.stringify(dialogs.slice(0, 4)) + ' | 控制台 ' + JSON.stringify(consoleLines.slice(-4)));
+    } catch { check(`场景 ${name} 跑完`, false, String(error?.message ?? error).slice(0, 1200)); }
     return baseline;
   } finally { await context.close(); }
+}
+
+// 用系统 Edge。Playwright 的 msedge 通道只看得到某些安装位置；找不到时按常见路径回退（EDGE_PATH 可覆盖）。
+async function launchEdge(chromium) {
+  try { return await chromium.launch({ headless: true, channel: 'msedge' }); }
+  catch (error) {
+    const candidates = [process.env.EDGE_PATH, 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe', 'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe'].filter(Boolean);
+    const executablePath = candidates.find(path => existsSync(path));
+    if (!executablePath) throw error;
+    return chromium.launch({ headless: true, executablePath });
+  }
 }
 
 let host, browser;
@@ -232,7 +265,7 @@ try {
   console.log('影子宿主用的插件目录:', prepareShadow());
   host = await startHost();
   const { chromium } = createRequire(import.meta.url)(pwDir);
-  browser = await chromium.launch({ headless: true, channel: 'msedge' });
+  browser = await launchEdge(chromium);
   baseline = await scenario(browser, host.url, baseline, { name: '新建会话' });
 } catch (error) {
   console.log('E2E FAILED:', error?.stack || error);

@@ -4,8 +4,9 @@
  * 用法：
  *   node scripts/labels.mjs find [关键词] [--json]     按标题找会话、拿 sessionId；不给关键词就列全部
  *   node scripts/labels.mjs list
- *   node scripts/labels.mjs tag   <sessionId|this> <标签名> [标签名...]
- *   node scripts/labels.mjs untag <sessionId|this> <标签名> [标签名...]
+ *   node scripts/labels.mjs tag   <sessionId|this> <标签名> [标签名...]      打分组：会话以自己为准（覆盖所在文件夹的手动标签）
+ *   node scripts/labels.mjs untag <sessionId|this> <标签名> [标签名...]      去分组：同样以会话自己为准
+ *   node scripts/labels.mjs follow <sessionId|this>                         改回跟随所在文件夹的手动标签
  *   node scripts/labels.mjs create <标签名> [--group] [--color '#RRGGBB'] [--icon '🧪']
  *         不给 --group 建的是颜色标签（只上色、不进左侧栏）；给 --group 建的是分组（进左侧栏、不带颜色）
  *   node scripts/labels.mjs remove <标签名>
@@ -16,8 +17,8 @@
  *
  * 文件夹（工作区）和会话同一套逻辑。文件夹写 id、名字或路径都行（路径尾巴相等即可）：
  *   node scripts/labels.mjs tag|untag --folder <文件夹> <标签名> [标签名...]
- *         文件夹的标签默认是里面会话标签的并集（自动汇总）；改一下就改成手动的，之后以文件夹为准：里面的会话跟着文件夹走
- *         （会话自己的标签收着不删，改回自动汇总才回来；清空也是手动 = 整个文件夹都算没有标签）。
+ *         文件夹的标签默认是里面会话标签的并集（自动汇总）；改一下就改成手动的，之后里面的会话跟着文件夹走
+ *         （自己在会话上改过分组的会话除外；会话自己的标签收着不删，改回自动汇总或 follow 才回来；清空也是手动 = 整个文件夹都算没有标签）。
  *   node scripts/labels.mjs autotags <文件夹>                 改回自动汇总
  *   node scripts/labels.mjs snooze --folder <文件夹> [<时间>] [--note 原因]   整个文件夹雪藏，里面的会话都算雪藏
  *   node scripts/labels.mjs unsnooze --folder <文件夹>
@@ -122,15 +123,22 @@ async function main() {
       const current = folderTagsNow(state, folder.workspaceId);
       const next = [...new Set(names.map(name => byName(state, name).id).reduce((ids, id) => cmd === 'tag' ? (ids.includes(id) ? ids : [...ids, id]) : ids.filter(item => item !== id), current))];
       state = await call('POST', { op: 'folderTags', workspaceId: folder.workspaceId, tagIds: next });
-      console.log((cmd === 'tag' ? '已给文件夹打标 ' : '已取消文件夹标签 ') + folder.title + ' <- ' + names.join('、') + '（现在是手动维护，里面的会话以文件夹为准；要改回自动汇总用 autotags）');
+      console.log((cmd === 'tag' ? '已给文件夹打标 ' : '已取消文件夹标签 ') + folder.title + ' <- ' + names.join('、') + '（现在是手动维护，里面的会话都算带上；单独改过分组的会话除外；要改回自动汇总用 autotags）');
       return;
     }
     const sessionId = sid(target);
     for (const name of names) {
       const tag = byName(state, name);
       state = await call('POST', { op: 'assign', id: tag.id, sessionId, enabled: cmd === 'tag' });
-      console.log((cmd === 'tag' ? '已打标 ' : '已取消 ') + sessionId + ' <- ' + name);
+      const group = tag?.name === '等待中' || tag?.showInSidebar !== false;
+      console.log((cmd === 'tag' ? '已打标 ' : '已取消 ') + sessionId + ' <- ' + name + (group ? '（分组：这个会话以自己为准，覆盖所在文件夹的手动标签；follow 可改回跟随）' : ''));
     }
+  } else if (cmd === 'follow') {
+    const [target] = rest;
+    if (!target) throw new Error('用法：follow <sessionId|this>');
+    await connect();
+    await call('POST', { op: 'followFolder', sessionId: sid(target) });
+    console.log('已改回跟随文件夹 ' + sid(target));
   } else if (cmd === 'folders') {
     const state = await connect();
     if (!state.sessions?.workspaces) throw new Error('宿主还不支持文件夹操作（接口没带文件夹目录）：重启 DSH 或重载本插件后生效');
@@ -221,7 +229,7 @@ async function main() {
     await call('POST', { op: 'remove', id: byName(state, name).id });
     console.log('已删除标签 ' + name);
   } else {
-    console.log('用法：find [关键词] [--json] | list | tag <sessionId|this> <标签名...> | untag <sessionId|this> <标签名...> | create <名> [--group] [--color] [--icon] | remove <名> | rename <sessionId|this> <新标题> | archive <sessionId|this> | unarchive <sessionId|this> | snooze <sessionId|this> [明天 | 明天 14:00 | +2h | HH:MM | ISO] [--forever] [--note 原因]（不给时间 = 永久雪藏） | unsnooze <sessionId|this>');
+    console.log('用法：find [关键词] [--json] | list | tag <sessionId|this> <标签名...> | untag <sessionId|this> <标签名...> | follow <sessionId|this> | create <名> [--group] [--color] [--icon] | remove <名> | rename <sessionId|this> <新标题> | archive <sessionId|this> | unarchive <sessionId|this> | snooze <sessionId|this> [明天 | 明天 14:00 | +2h | HH:MM | ISO] [--forever] [--note 原因]（不给时间 = 永久雪藏） | unsnooze <sessionId|this>');
     console.log('文件夹（和会话同一套逻辑，<文件夹> 可写 id、名字或路径）：tag|untag --folder <文件夹> <标签名...> | autotags <文件夹> | snooze --folder <文件夹> [时间] [--note 原因] | unsnooze --folder <文件夹> | pin|unpin --folder <文件夹> | folders [关键词] [--json]');
   }
 }
