@@ -1529,10 +1529,13 @@ window.__ModuleLoader__.load({
                     for (const id of plan) {
                         // 走 assign 而不是 mutate：mutate 在「有别的请求没回来」时直接返回失败，
                         // 新建会话那一刻常有请求在飞，标签就会被永久丢掉（2026-12-10 用户反馈）。
+                        let allDone = true;
                         for (const tag of wanted) {
                           if (idsFor(data.getSnapshot(), id).includes(tag.id)) continue;
-                          if (await assign(id, tag.id, true)) autoTagged.current.add(id);
+                          if (!(await assign(id, tag.id, true))) allDone = false;
                         }
+                        // 全部打上才记成这个客户端打过的；中途失败的下一次还能补
+                        if (allDone) autoTagged.current.add(id);
                       }
                     })();
                   }, [rawSnapshot, state.tags, state.assignments, catalog.ready, f.ids.join(','), f.untagged, f.status]);
