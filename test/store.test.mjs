@@ -214,3 +214,11 @@ test('在会话上新建分组并打标：置覆盖标记；新建颜色标签�
   const label = reduce(base(), { op: 'create', name: '新标签', color: '#FF3B30', showInSidebar: false, showColor: true, sessionId: S }, () => 't9');
   assert.equal('overrides' in label, false);
 });
+
+test('进度条统计范围：默认 active，可设 pinned / all，拒绝非法值', () => {
+  assert.equal(emptyState().progress, 'active');
+  assert.equal(reduce(base(), { op: 'progress', value: 'all' }).progress, 'all');
+  assert.equal(reduce(base(), { op: 'progress', value: 'pinned' }).progress, 'pinned');
+  assert.throws(() => reduce(base(), { op: 'progress', value: 'nope' }), /进度条统计范围/);
+  assert.throws(() => reduce(base(), { op: 'progress', value: 1 }), /进度条统计范围/);
+});

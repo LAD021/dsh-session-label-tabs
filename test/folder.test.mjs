@@ -1349,3 +1349,40 @@ test('设置页：手动文件夹里已覆盖的会话不标「跟文件夹」�
   assert.equal(JSON.stringify(inheritedRow).includes('跟文件夹'), true, '标了「跟文件夹」');
   assert.equal(followed.find(inheritedRow, node => String(node?.className || '').includes('yxsl-unlink')).length, 0, '跟着文件夹的不给取消关联');
 });
+
+// ── 1.7.12：进度条统计范围可设（置顶会话 / 未雪藏会话 / 全部会话）────────────────────────────
+test('进度条统计范围三档：默认只统计未雪藏；pinned 只算置顶会话；all 含雪藏；百分比跟在跑的会话算', async () => {
+  const tags = [{ id: 't-maint', name: '维护', color: '#6A5ACD', icon: '🔧', showInSidebar: true, showColor: false }];
+  const assignments = { 's-run': ['t-maint'], 's-pin': ['t-maint'], 's-hold': ['t-maint'] };
+  // 默认 active：s-hold（永久雪藏）不计入；维护 = s-run + s-pin
+  const active = await boot({ catalog: VISIBLE, payload: { ...PAYLOAD, tags, assignments } });
+  let tree = active.draw();
+  assert.equal(active.rail(tree, '维护').props['aria-label'], '维护，正在运行 0/2（0%），已雪藏 1 条不计入');
+  assert.equal(active.rail(tree, '全部').props['aria-label'], '全部，正在运行 0/3（0%），已雪藏 1 条不计入');
+  // pinned：只统计置顶会话（CATALOG.pinned = ['s-pin']）
+  const pinned = await boot({ catalog: VISIBLE, payload: { ...PAYLOAD, tags, assignments, progress: 'pinned' } });
+  tree = pinned.draw();
+  assert.equal(pinned.rail(tree, '维护').props['aria-label'], '维护，正在运行 0/1（0%），只算置顶会话');
+  assert.equal(pinned.rail(tree, '全部').props['aria-label'], '全部，正在运行 0/1（0%），只算置顶会话');
+  // all：连雪藏的 s-hold 一起算
+  const all = await boot({ catalog: VISIBLE, payload: { ...PAYLOAD, tags, assignments, progress: 'all' } });
+  tree = all.draw();
+  assert.equal(all.rail(tree, '维护').props['aria-label'], '维护，正在运行 0/3（0%），含雪藏');
+  assert.equal(all.rail(tree, '全部').props['aria-label'], '全部，正在运行 0/4（0%），含雪藏');
+  // 百分比跟在跑的会话算：s-pin 在跑 → 置顶档 1/1 = 100%
+  pinned.live.byId['s-pin'].running = true;
+  tree = pinned.draw();
+  assert.equal(pinned.rail(tree, '维护').props['aria-label'], '维护，正在运行 1/1（100%），只算置顶会话');
+  // 设置页有「进度条统计范围」下拉（三档），改动发 progress
+  const settings = active.paint('settings.section:');
+  const selects = active.find(settings, node => node.type === 'select');
+  const progressSelect = selects.find(node => JSON.stringify(node).includes('只统计置顶会话'));
+  assert.ok(progressSelect, '设置页有进度条统计范围下拉');
+  assert.equal(progressSelect.props.value, 'active');
+  const labels = active.find(progressSelect, node => node.type === 'option').map(node => node.children.join(''));
+  assert.deepEqual(labels, ['只统计置顶会话', '只统计未雪藏会话', '全部会话'], '三档');
+  const settle = () => new Promise(resolve => setImmediate(resolve));
+  progressSelect.props.onChange({ target: { value: 'all' } });
+  await settle(); await settle();
+  assert.equal(json(active.posts.at(-1)), json({ op: 'progress', value: 'all' }));
+});

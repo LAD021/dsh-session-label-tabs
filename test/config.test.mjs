@@ -105,3 +105,14 @@ test('配置里的坏颜色不会打断其它项', async () => {
   assert.equal(state.tags.find(tag => tag.name === '等待中').icon, '⏳', '坏颜色不该连累图标');
   assert.equal(state.tags.find(tag => tag.name === '小任务').color, '#112233');
 });
+
+test('配置可以带 progress（进度条统计范围），非法值忽略', async () => {
+  const store = fakeStore();
+  const file = join(await mkdtemp(join(tmpdir(), 'labels-config-')), 'labels.config.json');
+  await writeFile(file, JSON.stringify({ progress: 'pinned' }), 'utf8');
+  assert.equal(applyConfig(store, file), true);
+  assert.equal(store.read().progress, 'pinned');
+  await writeFile(file, JSON.stringify({ progress: 'nope' }), 'utf8');
+  applyConfig(store, file);
+  assert.equal(store.read().progress, 'pinned', '非法值不改现状');
+});

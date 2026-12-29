@@ -4,7 +4,7 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { mkdirSync, readFileSync, rmSync, writeFileSync, watchFile, unwatchFile } from 'node:fs';
 import { openStore, invalid, isUserPrompt } from './lib/store.js';
 import { cachedCatalog } from './lib/sessions.js';
-import { folderHeldUntil } from './lib/rank.js';
+import { folderHeldUntil, PROGRESS_SCOPES } from './lib/rank.js';
 
 export const name = 'session-labels';
 export const ROUTE = '/youxia-session-labels/api';
@@ -229,6 +229,10 @@ export function applyConfig(store, file) {
   if (config.appearance === 'tint' || config.appearance === 'marks') {
     try { store.mutate({ op: 'appearance', value: config.appearance }); }
     catch (error) { console.warn('[session-label-tabs] 配置显示方式被拒绝：' + error.message); }
+  }
+  if (PROGRESS_SCOPES.includes(config.progress)) {
+    try { store.mutate({ op: 'progress', value: config.progress }); }
+    catch (error) { console.warn('[session-label-tabs] 配置进度条统计范围被拒绝：' + error.message); }
   }
   try { store.mutate({ op: 'config', hash }); } catch { /* 指纹写不进去只影响去重 */ }
   return true;

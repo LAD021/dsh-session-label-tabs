@@ -8,18 +8,8 @@ window.__ModuleLoader__.load({
     const COLORS = ['#FF3B30', '#FF9500', '#C8960A', '#34C759', '#32ADE6', '#007AFF', '#AF52DE', '#FF2D55', '#A2845E', '#6E6E73'];
     const COLOR_NAMES = ['红色', '橙色', '黄色', '绿色', '青色', '蓝色', '紫色', '粉色', '棕色', '灰色'];
     const tone = color => String(color).toUpperCase() === '#8E8E93' ? '#6E6E73' : color;
-    const isWaiting = tag => tag?.name === '等待中';
-    // 分组和标签是两样东西，不再混在一起：分组进左侧栏、只做归类筛选、不带颜色；标签只上色、不进左侧栏。
-    // 判别口径只改这一处（showInSidebar === false 的是标签，其余是分组；「等待中」固定算分组）。
-    const tagKind = tag => (isWaiting(tag) || tag?.showInSidebar !== false ? 'group' : 'label');
-    const showInSidebar = tag => tagKind(tag) === 'group';
-    // 分组永远不带颜色（库里残留的 showColor 一概不算）；标签默认上色，配置文件里可单独关掉。
-    const showColor = tag => isWaiting(tag) || (tagKind(tag) === 'label' && tag?.showColor !== false);
-    // 有效标签里有没有分组（「无分组」自动分组 = 一个分组标签都没有；只带颜色标签也算无分组）。
-    const hasGroupTag = (state, ids) => (ids || []).some(id => {
-      const tag = (state?.tags || []).find(item => item.id === id);
-      return !!tag && tagKind(tag) === 'group';
-    });
+    // 标签类别与有效标签的唯一规则在 lib/rank.js（内联在下面）：isWaiting / tagKind / showInSidebar /
+    // showColor / isGroupId / hasGroupTag / sessionOverridden / sessionTagIds / applyTagAssignment。
     // 库里存的显示标志（缺省为 true），用于保存时的并发核对。
     const displayOf = tag => ({ showColor: tag?.showColor !== false, showInSidebar: tag?.showInSidebar !== false });
     const neutral = 'var(--dsw-alias-label-secondary,#888)';
@@ -34,26 +24,19 @@ window.__ModuleLoader__.load({
     const EMPTY = { revision: -1, tags: [], assignments: {}, appearance: 'tint' };
     const own = (value, key) => Object.prototype.hasOwnProperty.call(value, key);
     const idsFor = (state, id) => own(state.assignments, id) ? state.assignments[id] : [];
-    // 文件夹（工作区）手动打的标签；没手动设过（自动汇总）返回 null。
-    const folderManual = (state, workspaceId) => Array.isArray(state.folders?.[workspaceId]?.tags) ? state.folders[workspaceId].tags : null;
-    // 会话自己改过分组（覆盖所在文件夹的手动标签）：见 lib/store.js 的 overrides。
-    const overridden = (state, id) => state?.overrides?.[id] === true;
-    // 一个标签 id 是不是分组（分组 = 进左侧栏、只做归类；不是分组 = 只上色的标签）。
-    const tagIsGroup = (state, id) => { const tag = state?.tags?.find(item => item.id === id); return !!tag && tagKind(tag) === 'group'; };
-    // 会话的有效标签。规则只有一份，在 lib/rank.js 的 sessionTagIds（内联在下面）：
-    // 会话自己改过分组（overrides）就以会话自己的为准；否则所在文件夹手动设过标签（清空也算）就以文件夹为准
-    // （文件夹的标签 + 会话自己的颜色标签）；否则是会话自己的。不给文件夹就只看自己的。
+    // 会话的有效标签：规则只有一份，在 lib/rank.js 的 sessionTagIds（内联在下面）。
     function tagsOf(state, id, workspaceId) {
-      return sessionTagIds({ folders: state.folders, assignments: state.assignments, overrides: state.overrides, sessionId: id, workspaceId,
-        isGroup: tagId => tagIsGroup(state, tagId) });
+      return sessionTagIds({ tags: state.tags, folders: state.folders, assignments: state.assignments, overrides: state.overrides, sessionId: id, workspaceId });
     }
+    // 进度条统计范围：pinned / active（默认）/ all，见 lib/rank.js 的 PROGRESS_SCOPES。
+    const progressOf = state => PROGRESS_SCOPES.includes(state?.progress) ? state.progress : 'active';
     // 宿主半边支持文件夹标签 / 雪藏 / 置顶：快照里带 folders 这一块才算（旧宿主不带）。
     const foldersSupported = state => !!state && typeof state.folders === 'object' && state.folders !== null;
     function matches(state, id, filter, workspaceId) {
       const ids = tagsOf(state, id, workspaceId);
       if (filter.untagged) return !ids.length;
       // 「无分组」自动分组：有效标签里没有任何分组标签（只有颜色标签也算无分组）
-      if (filter.nogroup) return !hasGroupTag(state, ids);
+      if (filter.nogroup) return !hasGroupTag(state.tags, ids);
       if (!filter.ids.length) return true;
       return filter.mode === 'all' ? filter.ids.every(tag => ids.includes(tag)) : filter.ids.some(tag => ids.includes(tag));
     }
@@ -139,6 +122,41 @@ window.__ModuleLoader__.load({
     //
     // 文件夹（工作区）和会话走同一条阶梯（rankFolders）。文件夹自己还有一层手动状态——标签、雪藏、置顶
     // （state.folders）——有效雪藏、有效标签怎么算，都在下面「文件夹自己的那一层」那一段。
+
+    // ── 标签类别与有效标签：唯一规则 ───────────────────────────────────────────────
+    // 分组和标签是两样东西：分组进左侧栏、用来归类筛选、不带颜色；标签只上色、不进左侧栏。
+    // 判别口径只改这一处：showInSidebar === false 的是标签，其余是分组（「等待中」固定算分组）。
+    function isWaiting(tag) {
+      return tag?.name === '等待中';
+    }
+    function tagKind(tag) {
+      return isWaiting(tag) || tag?.showInSidebar !== false ? 'group' : 'label';
+    }
+    function isGroupTag(tag) {
+      return tagKind(tag) === 'group';
+    }
+    function showInSidebar(tag) {
+      return isGroupTag(tag);
+    }
+    // 分组永远不带颜色（库里残留的 showColor 一概不算）；标签默认上色，配置文件里可单独关掉。
+    function showColor(tag) {
+      return isWaiting(tag) || (tagKind(tag) === 'label' && tag?.showColor !== false);
+    }
+    /** 标签 id 是不是分组。 */
+    function isGroupId(tags, id) {
+      const tag = (tags || []).find(item => item.id === id);
+      return !!tag && isGroupTag(tag);
+    }
+    /** 有效标签里有没有分组（「无分组」自动分组 = 一个分组标签都没有；只带颜色标签也算无分组）。 */
+    function hasGroupTag(tags, ids) {
+      return (ids || []).some(id => isGroupId(tags, id));
+    }
+    /** 会话自己改过分组（覆盖所在文件夹的手动标签）。 */
+    function sessionOverridden(overrides, sessionId) {
+      return overrides?.[sessionId] === true;
+    }
+    /** 进度条统计范围：置顶会话 / 未雪藏会话（默认）/ 全部会话。 */
+    const PROGRESS_SCOPES = ['pinned', 'active', 'all'];
 
     /** 还没到期的雪藏：会话 id → 解锁毫秒时间戳。 */
     function activeSnoozes(snoozes, now = Date.now()) {
@@ -245,24 +263,34 @@ window.__ModuleLoader__.load({
     }
 
     /**
-     * 会话的有效标签。
-     * 会话自己改过分组（overrides[sessionId] === true，比如手动在弹层里勾、或新会话自动跟随当前分组）
-     *   → 以会话自己的为准（覆盖所在文件夹的手动标签）。
-     * 否则所在文件夹手动设过标签（数组；空数组也算）→ 以文件夹为准：文件夹的标签 + 会话自己的颜色标签。
+     * 会话的有效标签（唯一规则）：
+     *   - 分组：会话自己改过分组（overrides）→ 自己的分组；否则所在文件夹手动设过标签（空数组也算）→ 文件夹的；
+     *     否则 → 自己的。
+     *   - 颜色标签：永远用会话自己的，叠加在分组后面（文件夹手动时也不收走）。
      *   用户 2026-12-18：「异步算法我已经拿掉分组了怎么还在分组」——在文件夹上拿掉的，里面的会话不该还留在那个分组里。
-     *   会话自己的分组标签不删，改回自动汇总（folders 里不再是数组）或「跟随文件夹」就回来。
-     * 文件夹是自动汇总、或者没有文件夹 → 会话自己的。
-     * @param isGroup 判断一个标签 id 是不是分组（不是分组 = 只上色的标签，总是叠加生效）；不传则不做颜色标签叠加
+     *   会话自己的分组标签不删，改回自动汇总（folders 里不再是数组）或「改回跟随文件夹」就回来。
      * @returns 标签 id 数组（去重）
      */
-    function sessionTagIds({ folders, assignments = {}, overrides = {}, sessionId, workspaceId, isGroup }) {
+    function sessionTagIds({ tags, folders, assignments = {}, overrides = {}, sessionId, workspaceId }) {
       const own = assignments[sessionId] ?? [];
       const manual = folderManualTags(folders, workspaceId);
-      if (manual && overrides?.[sessionId] !== true) {
-        const labels = typeof isGroup === 'function' ? own.filter(id => !isGroup(id)) : [];
-        return [...new Set([...manual, ...labels])];
+      if (manual && !sessionOverridden(overrides, sessionId)) {
+        return [...new Set([...manual, ...own.filter(id => !isGroupId(tags, id))])];
       }
       return [...new Set(own)];
+    }
+
+    /**
+     * 给会话打 / 去一个标签后的 assignments + overrides（唯一规则；宿主 reduce 和客户端乐观叠加共用）。
+     * 改的是分组标签时置会话级覆盖（这个会话以自己为准，不再跟所在文件夹的手动标签）；颜色标签不动覆盖。
+     */
+    function applyTagAssignment({ tags, assignments = {}, overrides = {} }, sessionId, tagId, enabled) {
+      const ids = new Set(assignments[sessionId] ?? []);
+      if (enabled) ids.add(tagId); else ids.delete(tagId);
+      const nextAssignments = { ...assignments };
+      if (ids.size) nextAssignments[sessionId] = [...ids]; else delete nextAssignments[sessionId];
+      const nextOverrides = isGroupId(tags, tagId) ? { ...overrides, [sessionId]: true } : overrides;
+      return { assignments: nextAssignments, ...(nextOverrides && Object.keys(nextOverrides).length ? { overrides: nextOverrides } : {}) };
     }
 
     /**
@@ -525,7 +553,7 @@ window.__ModuleLoader__.load({
       const items = sessions || [];
       const ids = new Set(Object.keys(state.assignments || {}));
       for (const item of items) if (item?.sessionId) ids.add(item.sessionId);
-      for (const [sessionId, workspaceId] of Object.entries(workspaceOf || {})) if (folderManual(state, workspaceId) !== null) ids.add(sessionId);
+      for (const [sessionId, workspaceId] of Object.entries(workspaceOf || {})) if (folderManualTags(state.folders, workspaceId) !== null) ids.add(sessionId);
       return [...ids].filter(id => tagsOf(state, id, workspaceOf[id]).includes(tagId)).map(id => {
         const session = items.find(item => item.sessionId === id);
         const gone = !session || session.exists === false;
@@ -538,7 +566,7 @@ window.__ModuleLoader__.load({
           state: gone ? 'deleted' : archived.has(id) ? 'archived' : 'active',
           // 这一条是跟着文件夹来的（文件夹手动维护分组、会话也没单独改过分组，且列的是分组）：不给「取消关联」。
           // 颜色标签是会话自己的，永远可以在这里取消。
-          inherited: workspaceId ? folderManual(state, workspaceId) !== null && !overridden(state, id) && tagIsGroup(state, tagId) : false,
+          inherited: workspaceId ? folderManualTags(state.folders, workspaceId) !== null && !sessionOverridden(state.overrides, id) && isGroupId(state.tags, tagId) : false,
         };
       }).sort((a, b) => Number(a.state !== 'active') - Number(b.state !== 'active') || b.updatedAt - a.updatedAt || a.title.localeCompare(b.title, 'zh'));
     }
@@ -657,7 +685,7 @@ window.__ModuleLoader__.load({
       // Exposed pure helpers permit regression tests without a browser or private APIs.
       matches, sessionMatches, statusOf, filterActive, filterSnapshot, protectOrder, filterSearch, sessionRows, followTarget, newSessions, autoTagPlan, DEFAULT_TAG, autoTags, tagKind, showColor, showInSidebar, rankSessions, rankPinned, runningIds, RUNNING_GRACE_MS, activeSnoozes, nextUnlock, unlockParts, unlockLabel, countable,
       sessionBand, rankFolders, folderMarks, foldIconsHtml, scheduleOf, folderPathKey, folderHideRule, folderParents, hiddenFoldersOf,
-      folderState, folderHeldUntil, folderManualTags, withFolderSnoozes, effectiveSnoozes, folderTagIds, sessionTagIds, tagsOf, foldersSupported,
+      folderState, folderHeldUntil, folderManualTags, withFolderSnoozes, effectiveSnoozes, folderTagIds, sessionTagIds, tagsOf, foldersSupported, progressOf,
       inject: ['slots', 'contextMenus', 'uiWorkspace'],
       apply(ctx) {
         let alive = true, reading, requestSerial = 0, timer;
@@ -695,16 +723,12 @@ window.__ModuleLoader__.load({
         const assignKey = (sessionId, id) => sessionId + '\u0000' + id;
         function applyOverlay(state) {
           if (!pendingAssigns.size) return state;
-          const assignments = { ...state.assignments };
-          const overrides = { ...state.overrides };
+          // 和服务端 assign 共用 rank.js 的 applyTagAssignment（改分组就置覆盖，颜色标签不动）
+          let result = { assignments: state.assignments, overrides: state.overrides };
           for (const { sessionId, id, enabled } of pendingAssigns.values()) {
-            const tags = new Set(own(assignments, sessionId) ? assignments[sessionId] : []);
-            if (enabled) tags.add(id); else tags.delete(id);
-            if (tags.size) assignments[sessionId] = [...tags]; else delete assignments[sessionId];
-            // 和服务端 assign 同一个口径：改的是分组标签，这个会话立刻以自己为准（不等请求回来再变）
-            if (tagIsGroup(state, id)) overrides[sessionId] = true;
+            result = applyTagAssignment({ tags: state.tags, ...result }, sessionId, id, enabled);
           }
-          return { ...state, assignments, overrides };
+          return { ...state, assignments: result.assignments, ...(result.overrides ? { overrides: result.overrides } : {}) };
         }
         function setData(next) {
           if (!alive || next.revision <= serverState.revision) return;
@@ -962,6 +986,7 @@ window.__ModuleLoader__.load({
           const state = useSource(data), status = useSource(ui), folderOn = useSource(folder);
           React.useEffect(() => () => updateUI({ expanded: [] }), []);
           const appearance = state.appearance === 'marks' ? 'marks' : 'tint';
+          const progress = progressOf(state);
           const catalog = useSource(sessions);
           const when = value => value ? new Intl.DateTimeFormat('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }).format(value) : '';
           const kindName = kind => (kind === 'group' ? '分组' : '标签');
@@ -1028,6 +1053,14 @@ window.__ModuleLoader__.load({
               h('p', { className: 'yxsl-muted' }, appearance === 'marks'
                 ? '只显示标签符号，不改变标题颜色。'
                 : '标题使用第一个启用颜色的标签。关闭颜色的标签仍可筛选和打标。')),
+            h('div', { className: 'yxsl-field' },
+              h('label', { className: 'yxsl-fieldhead' }, h('span', { className: 'yxsl-label' }, '进度条统计范围'),
+                h('select', { className: 'yxsl-input', value: progress, disabled: status.pending || status.loading,
+                  onChange: event => mutate({ op: 'progress', value: event.target.value }) },
+                h('option', { value: 'pinned' }, '只统计置顶会话'),
+                h('option', { value: 'active' }, '只统计未雪藏会话'),
+                h('option', { value: 'all' }, '全部会话'))),
+              h('p', { className: 'yxsl-muted' }, '左侧页签上进度条「正在运行 x/y」按这个范围算：只统计置顶会话 = 只在置顶的会话里算；只统计未雪藏会话 = 不算被雪藏的会话（默认）；全部会话 = 连被雪藏的会话一起算。')),
             h('div', { className: 'yxsl-field' },
               h('label', { className: 'yxsl-fieldhead' }, h('span', { className: 'yxsl-label' }, '文件夹优先'),
                 h('input', { type: 'checkbox', checked: folderOn, onChange: event => setFolder(event.target.checked) })),
@@ -1114,7 +1147,7 @@ window.__ModuleLoader__.load({
           const isFolder = workspaceId !== undefined;
           const state = useSource(data), status = useSource(ui);
           const tags = isFolder ? folderTagsNow(state, workspaceId) : idsFor(state, sessionId);
-          const manual = isFolder && folderManual(state, workspaceId) !== null;
+          const manual = isFolder && folderManualTags(state.folders, workspaceId) !== null;
           // 弹出栏里直接改名 / 删除，不用打开设置页（用户 2026-12-29）。
           const [editing, setEditing] = React.useState(null);
           const [draft, setDraft] = React.useState('');
@@ -1227,9 +1260,9 @@ window.__ModuleLoader__.load({
           // 会话所在文件夹手动维护标签时：没单独改过分组的会话跟着文件夹走；在会话上改分组就改成以会话为主（覆盖标记）。
           const catalog = useSource(sessions);
           const seat = isFolder ? '' : catalog.workspaceOf?.[sessionId];
-          const manualSeat = !!seat && folderManual(state, seat) !== null;
+          const manualSeat = !!seat && folderManualTags(state.folders, seat) !== null;
           const follows = manualSeat ? (catalog.workspaces?.[seat]?.title || '所在文件夹') : '';
-          const mine = !isFolder && overridden(state, sessionId);
+          const mine = !isFolder && sessionOverridden(state.overrides, sessionId);
           const sessionHint = mine && manualSeat
             ? `以会话自己为准（不跟随文件夹「${follows}」）· 菜单底部「改回跟随文件夹」恢复`
             : manualSeat
@@ -1332,14 +1365,14 @@ window.__ModuleLoader__.load({
             if (workspaceId !== undefined) {
               return [
                 ...createItems({ workspaceId }),
-                ...(folderManual(data.getSnapshot(), workspaceId) ? [{ id: 'auto', label: '改回自动汇总', afterContent: true, disabled: status.pending,
+                ...(folderManualTags(data.getSnapshot().folders, workspaceId) !== null ? [{ id: 'auto', label: '改回自动汇总', afterContent: true, disabled: status.pending,
                   run: () => { void mutate({ op: 'folderAuto', workspaceId }); } }] : []),
                 { id: 'done', label: '完成', afterContent: true, run: () => {} },
               ];
             }
             const state = data.getSnapshot();
             const seat = sessions.getSnapshot().workspaceOf?.[sessionId];
-            const followsFolder = !!seat && folderManual(state, seat) !== null && overridden(state, sessionId);
+            const followsFolder = !!seat && folderManualTags(state.folders, seat) !== null && sessionOverridden(state.overrides, sessionId);
             return [
               ...createItems({ sessionId }),
               ...(followsFolder ? [{ id: 'follow', label: '改回跟随文件夹', afterContent: true, disabled: status.pending,
@@ -1461,8 +1494,9 @@ window.__ModuleLoader__.load({
                           : { ids: [key], mode: 'any', untagged: false, nogroup: false };
                   // 只用宿主按口径算出来的 visible 集合：绑定工作区 + 未归档 + 非子智能体 + 有标题。
                   const visible = React.useMemo(() => new Set(catalog.visible || []), [catalog.visible]);
-                  // 被雪藏（定时／永久）的会话照常显示在列表里，但不进统计：
-                  // 分母混进「先放着」的会话，进度条就没有意义了。
+                  // 进度条统计范围（设置页可改，见 lib/rank.js 的 PROGRESS_SCOPES）：
+                  //   pinned 只统计置顶会话；active（默认）只统计未雪藏的会话；all 全部会话（含雪藏）。
+                  const progress = progressOf(state);
                   const counts = React.useMemo(() => {
                     const map = new Map();
                     const add = (key, running, waiting) => {
@@ -1472,7 +1506,11 @@ window.__ModuleLoader__.load({
                       if (running) count.running++;
                       if (waiting) count.waiting++;
                     };
-                    for (const id of countable(visible, snoozes)) {
+                    const held = activeSnoozes(snoozes);
+                    const pinned = new Set(catalog.pinned || []);
+                    const inScope = id => progress === 'all' || (progress === 'pinned' ? pinned.has(id) : !held.has(id));
+                    for (const id of visible) {
+                      if (!inScope(id)) continue;
                       const status = statuses?.get(id);
                       // 「在跑」带上 3 秒余量，和排序、状态视图用的是同一个集合
                       const running = runningSet?.has(id) ?? ((status?.running ?? live?.[id]?.running) === true);
@@ -1484,19 +1522,21 @@ window.__ModuleLoader__.load({
                       if (!tags.length) add('__untagged', running, waiting);
                       else for (const tag of new Set(tags)) add(tag, running, waiting);
                       // 「无分组」：有效标签里没有分组标签（只有颜色标签也算无分组）
-                      if (!hasGroupTag(state, tags)) add('__nogroup', running, waiting);
+                      if (!hasGroupTag(state.tags, tags)) add('__nogroup', running, waiting);
                     }
                     // 「无任务」：侧栏里的文件夹（官方的工作区列表）里，没有一个可见会话的那些。「未分组」那一行不是文件夹，不算
                     const withSessions = new Set((catalog.items || []).map(item => workspaceOf[item.sessionId]));
                     map.set('__empty', { total: (folderIds || []).filter(id => id && !withSessions.has(id)).length, running: 0, waiting: 0 });
                     return map;
-                  }, [state.assignments, state.snoozes, state.folders, catalog.workspaceOf, catalog.items, visible, live, statuses, runningSet, folderIds]);
+                  }, [state.assignments, state.snoozes, state.folders, state.progress, catalog.workspaceOf, catalog.pinned, catalog.items, visible, live, statuses, runningSet, folderIds]);
                   const activityFor = key => {
                     const { total = 0, running = 0 } = counts.get(key) || {};
                     const percent = total ? 100 * running / total : 0;
                     const muted = activeSnoozes(snoozes).size;
-                    const summary = (total ? '正在运行 ' + running + '/' + total + '（' + Math.round(percent) + '%）' : '暂无会话')
-                      + (muted ? '，已雪藏 ' + muted + ' 条不计入' : '');
+                    const suffix = progress === 'all' ? '，含雪藏'
+                      : progress === 'pinned' ? '，只算置顶会话'
+                        : (muted ? '，已雪藏 ' + muted + ' 条不计入' : '');
+                    const summary = total ? '正在运行 ' + running + '/' + total + '（' + Math.round(percent) + '%）' + suffix : '暂无会话';
                     return { percent, summary };
                   };
                   const activity = entry => {
@@ -1880,7 +1920,7 @@ window.__ModuleLoader__.load({
                       // 状态视图（等我 / 在跑）不看文件夹自己那一层；「无任务」反过来，只在没有可见会话时算命中
                       entry.hit = statusOf(active) ? active.status === 'empty' && entry.total === 0
                         : active.untagged ? !ids.length
-                          : active.nogroup ? !hasGroupTag(state, ids)
+                          : active.nogroup ? !hasGroupTag(state.tags, ids)
                             : !active.ids.length || (active.mode === 'all' ? active.ids.every(id => ids.includes(id)) : active.ids.some(id => ids.includes(id)));
                       // 雪藏的文件夹不需要注意：不自动展开
                       entry.attention = !entry.until && (entry.running > 0 || entry.waiting > 0);
