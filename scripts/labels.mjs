@@ -6,7 +6,8 @@
  *   node scripts/labels.mjs list
  *   node scripts/labels.mjs tag   <sessionId|this> <标签名> [标签名...]
  *   node scripts/labels.mjs untag <sessionId|this> <标签名> [标签名...]
- *   node scripts/labels.mjs create <标签名> [--color '#RRGGBB'] [--icon '🧪']
+ *   node scripts/labels.mjs create <标签名> [--group] [--color '#RRGGBB'] [--icon '🧪']
+ *         不给 --group 建的是颜色标签（只上色、不进左侧栏）；给 --group 建的是分组（进左侧栏、不带颜色）
  *   node scripts/labels.mjs remove <标签名>
  *   node scripts/labels.mjs rename <sessionId|this> <新标题>
  *   node scripts/labels.mjs archive|unarchive <sessionId|this>
@@ -41,6 +42,7 @@ const bool = name => { const i = args.indexOf(name); if (i < 0) return false; ar
 const json = bool('--json');
 const color = flag('--color'), icon = flag('--icon'), note = flag('--note');
 const forever = bool('--forever');
+const asGroup = bool('--group');
 const folderQuery = flag('--folder');
 const candidates = candidateUrls({ flagUrl: flag('--url'), env: process.env, home, profile: flag('--profile') });
 
@@ -153,10 +155,11 @@ async function main() {
     console.log((cmd === 'pin' ? '已置顶文件夹 ' : '已取消文件夹置顶 ') + folder.title);
   } else if (cmd === 'create') {
     const [name] = rest;
-    if (!name) throw new Error('用法：create <标签名> [--color #RRGGBB] [--icon 🧪]');
+    if (!name) throw new Error('用法：create <名称> [--group] [--color #RRGGBB] [--icon 🧪]（给 --group 建分组：进左侧栏、不带颜色；不给就是颜色标签）');
     await connect();
-    await call('POST', { op: 'create', name, color: color || '#34C759', ...(icon ? { icon } : {}) });
-    console.log('已新建标签 ' + name);
+    const kind = asGroup ? { showInSidebar: true, showColor: false } : { showInSidebar: false, showColor: true };
+    await call('POST', { op: 'create', name, color: color || (asGroup ? '#6E6E73' : '#34C759'), ...kind, ...(icon ? { icon } : {}) });
+    console.log((asGroup ? '已新建分组 ' : '已新建标签 ') + name);
   } else if (cmd === 'rename') {
     // 会话标题由 Host 自己记（append 到会话事件流），插件只做转发。
     const [target, ...words] = rest;
@@ -218,7 +221,7 @@ async function main() {
     await call('POST', { op: 'remove', id: byName(state, name).id });
     console.log('已删除标签 ' + name);
   } else {
-    console.log('用法：find [关键词] [--json] | list | tag <sessionId|this> <标签名...> | untag <sessionId|this> <标签名...> | create <名> [--color] [--icon] | remove <名> | rename <sessionId|this> <新标题> | archive <sessionId|this> | unarchive <sessionId|this> | snooze <sessionId|this> [明天 | 明天 14:00 | +2h | HH:MM | ISO] [--forever] [--note 原因]（不给时间 = 永久雪藏） | unsnooze <sessionId|this>');
+    console.log('用法：find [关键词] [--json] | list | tag <sessionId|this> <标签名...> | untag <sessionId|this> <标签名...> | create <名> [--group] [--color] [--icon] | remove <名> | rename <sessionId|this> <新标题> | archive <sessionId|this> | unarchive <sessionId|this> | snooze <sessionId|this> [明天 | 明天 14:00 | +2h | HH:MM | ISO] [--forever] [--note 原因]（不给时间 = 永久雪藏） | unsnooze <sessionId|this>');
     console.log('文件夹（和会话同一套逻辑，<文件夹> 可写 id、名字或路径）：tag|untag --folder <文件夹> <标签名...> | autotags <文件夹> | snooze --folder <文件夹> [时间] [--note 原因] | unsnooze --folder <文件夹> | pin|unpin --folder <文件夹> | folders [关键词] [--json]');
   }
 }

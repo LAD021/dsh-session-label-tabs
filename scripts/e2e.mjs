@@ -365,7 +365,7 @@ async function tagScenario(browser, url) {
     }));
     const wrench = await item(plain.name).locator('.yxsl-tag-glyph').textContent();
     const fallback = await item(hidden.name).locator('.yxsl-filtericon svg').count();
-    // 两栏：左「分组」右「颜色标签」，两栏各自多选。
+    // 两栏：左「分组」右「标签」，两栏各自多选。
     const cols = await picker.evaluate(el => {
       const groups = [...el.querySelectorAll('[role="group"]')].map(g => ({
         label: g.getAttribute('aria-label'),
@@ -373,7 +373,7 @@ async function tagScenario(browser, url) {
       }));
       return groups;
     });
-    check('弹层分成「分组」和「颜色标签」两栏', cols.length === 2 && cols[0].label === '分组' && cols[1].label === '颜色标签' && cols.every(c => c.rows > 0), JSON.stringify(cols));
+    check('弹层分成「分组」和「标签」两栏', cols.length === 2 && cols[0].label === '分组' && cols[1].label === '标签' && cols.every(c => c.rows > 0), JSON.stringify(cols));
     check('会话标签弹层每行都有图标，已有图标优先，不影响侧栏开关', icons.length > 0 && icons.every(Boolean) && wrench === plain.icon && fallback === 1,
       icons.filter(Boolean).length + '/' + icons.length + ' 个标签行');
     const symbols = await Promise.all(pickerTags.map(async ([name, , , color]) => {
@@ -901,7 +901,7 @@ async function folderScenario(browser, url) {
         return { key: el.getAttribute('data-row-key').slice(8), dots: title ? Number(title.style.getPropertyValue('--yxsl-ntags') || 0) : -1, marked: title ? title.classList.contains('yxsl-foldtags') : false };
       }));
       const fresh = await api();
-      const colored = new Set((fresh.tags || []).filter(item => item.name !== '等待中' && item.showColor !== false).map(item => item.id));
+      const colored = new Set((fresh.tags || []).filter(item => item.name !== '等待中' && item.showInSidebar === false).map(item => item.id));
       const expected = id => {
         const ws = fresh.sessions.workspaceOf?.[id];
         const ids = Array.isArray(fresh.folders?.[ws]?.tags) ? fresh.folders[ws].tags : (fresh.assignments?.[id] || []);
@@ -910,7 +910,7 @@ async function folderScenario(browser, url) {
       const titleOfSession = id => (fresh.sessions.items || []).find(entry => entry.sessionId === id)?.title || id;
       const wrong = dotRows.filter(row => row.dots !== expected(row.key) || row.marked !== (expected(row.key) > 0));
       const withDots = dotRows.filter(row => row.dots > 0);
-      check('会话行上的色点：和文件夹行同一个口径——有效标签里开着颜色的（进左侧栏的分组、主标签都算）最多三个，画在标题后面', !wrong.length && withDots.some(row => row.key === ruleSample.pickSession),
+      check('会话行上的色点：和文件夹行同一个口径——有效标签里的颜色标签（不进左侧栏的）最多三个，画在标题后面；分组不带颜色不画', !wrong.length && withDots.some(row => row.key === ruleSample.pickSession),
         `显示着的会话行 ${dotRows.length} 个，带色点的 ${withDots.length} 个（${withDots.map(row => `「${titleOfSession(row.key)}」${row.dots} 个`).join('、')}）；不对的 ${wrong.slice(0, 3).map(row => `「${titleOfSession(row.key)}」画了 ${row.dots} 个，应为 ${expected(row.key)} 个`).join('，') || '无'}`);
       // 截图（DSH_E2E_SHOT）：文件夹正点开着，把它和里面的会话行截下来
       if (process.env.DSH_E2E_SHOT) {
@@ -1050,7 +1050,7 @@ async function folderScenario(browser, url) {
     const ids = Array.isArray(manual) ? manual : [...new Set((members[ws] || []).flatMap(id => state.assignments?.[id] || []))];
     return state.tags.filter(tag => ids.includes(tag.id));
   };
-  const colored = ws => effective(ws).filter(tag => tag.name === '等待中' || tag.showColor !== false);
+  const colored = ws => effective(ws).filter(tag => tag.name === '等待中' || tag.showInSidebar === false);
   const marked = await dom();
   // 主标签：有效标签里第一个开了颜色的。行上的颜色变量 = 它的颜色（#8E8E93 这个灰换成 #6E6E73，和会话标题同一个换法）
   const main = ws => state.appearance === 'marks' ? null : colored(ws)[0] || null;

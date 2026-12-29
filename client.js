@@ -9,14 +9,18 @@ window.__ModuleLoader__.load({
     const COLOR_NAMES = ['红色', '橙色', '黄色', '绿色', '青色', '蓝色', '紫色', '粉色', '棕色', '灰色'];
     const tone = color => String(color).toUpperCase() === '#8E8E93' ? '#6E6E73' : color;
     const isWaiting = tag => tag?.name === '等待中';
-    const showColor = tag => isWaiting(tag) || tag?.showColor !== false;
-    const showInSidebar = tag => isWaiting(tag) || tag?.showInSidebar !== false;
-    // 两条轴的分法：进左侧栏的是「分组」，不进左侧栏的是「颜色标签」。
-    // 改判别口径只改这一处（比如以后加显式 kind 字段）。
-    const tagKind = tag => (showInSidebar(tag) ? 'group' : 'color');
-    const displayOf = tag => ({ showColor: showColor(tag), showInSidebar: showInSidebar(tag) });
+    // 分组和标签是两样东西，不再混在一起：分组进左侧栏、只做归类筛选、不带颜色；标签只上色、不进左侧栏。
+    // 判别口径只改这一处（showInSidebar === false 的是标签，其余是分组；「等待中」固定算分组）。
+    const tagKind = tag => (isWaiting(tag) || tag?.showInSidebar !== false ? 'group' : 'label');
+    const showInSidebar = tag => tagKind(tag) === 'group';
+    // 分组永远不带颜色（库里残留的 showColor 一概不算）；标签默认上色，配置文件里可单独关掉。
+    const showColor = tag => isWaiting(tag) || (tagKind(tag) === 'label' && tag?.showColor !== false);
+    // 库里存的显示标志（缺省为 true），用于保存时的并发核对。
+    const displayOf = tag => ({ showColor: tag?.showColor !== false, showInSidebar: tag?.showInSidebar !== false });
     const neutral = 'var(--dsw-alias-label-secondary,#888)';
     const tagTone = tag => showColor(tag) ? tone(tag.color) : neutral;
+    // 分组不带颜色；库里仍要放一个合法的颜色值。
+    const GROUP_COLOR = '#6E6E73';
     // 「智能排序」自己的图标：三条递减横线（排序）+ 右上角星（智能）。
     const SMART_SORT_ICON = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">'
       + '<path d="M3 6h11M3 12h8M3 18h5"/>'
@@ -76,10 +80,15 @@ window.__ModuleLoader__.load({
     // 新会话默认带的标签，按名字找，库里没有这个标签就不打。
     // 用户 2026-12-06：「我所有的新的东西，默认给一个一直跑标签……这样子我就可以方便取消。」
     const DEFAULT_TAG = '一直跑';
-    // 新会话只打默认标签（用户 2026-12-09：「默认标签是一直跑，不是深度思考」）。
-    // 之前停在某个标签下新建会额外追加那个标签，看起来就像默认成了别的标签，去掉。
-    function autoTags(tags) {
-      return tags.filter(tag => tag.name === DEFAULT_TAG);
+    // 新会话默认打哪些标签：
+    //   - 库里的默认标签「一直跑」（如果还在）；
+    //   - 当前停在某个分组（筛选只有一个标签）下新建的会话，默认放进这个分组（用户 2026-12-29）。
+    function autoTags(tags, currentFilter) {
+      const out = tags.filter(tag => tag.name === DEFAULT_TAG);
+      const follow = currentFilter ? followTarget(currentFilter) : null;
+      const hit = follow ? tags.find(tag => tag.id === follow) : null;
+      if (hit && !out.some(tag => tag.id === hit.id)) out.push(hit);
+      return out;
     }
     // 刚被用到：更新时间在最近这段时间内。用来区分「第一次被用」和「旧的会话记录姗姗来迟」。
     const RECENT_MS = 10 * 60 * 1000;
@@ -552,6 +561,7 @@ window.__ModuleLoader__.load({
 .yxsl-pickercolhint{font-weight:400;font-size:10px;color:var(--dsw-alias-label-tertiary,#888);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .yxsl-pickercol .yxsl-filterlist{max-height:260px}
 .yxsl-pickercol .yxsl-filtericon{width:16px;height:16px}.yxsl-tag-symbol{display:block;flex:none}.yxsl-tag-glyph{font-size:15px;line-height:1}.yxsl-filtercheck{margin-inline-start:auto}.yxsl-filter select{height:30px;font-size:13px;line-height:20px}
+.yxsl-pickerrow{display:flex;align-items:center;gap:2px;min-width:0}.yxsl-pickerrow .yxsl-filteritem{flex:1;min-width:0}.yxsl-rowact{flex:none;width:22px;height:22px;padding:0;border:0;background:transparent;border-radius:5px;display:inline-flex;align-items:center;justify-content:center;color:var(--dsw-alias-label-tertiary,#888);font-size:12px;line-height:1}.yxsl-rowact:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover,#8882);color:var(--dsw-alias-label-primary,inherit)}.yxsl-rowact.yxsl-danger:hover:not(:disabled){color:var(--dsw-alias-label-error,#e44848)}.yxsl-inlineform{gap:4px;padding:2px 0;min-height:30px}.yxsl-inlineinput{height:26px;flex:1;min-width:0;font-size:13px;padding:0 6px}.yxsl-inlineform .yxsl-btn{padding:2px 8px;font-size:12px}
 .yxsl-marks{display:inline-flex;gap:3px;align-items:center;flex:none}.yxsl-snooze{flex:none;display:inline-flex;align-items:center;gap:3px;height:16px;padding:0 5px 0 4px;border-radius:5px;background:color-mix(in srgb,var(--dsw-alias-label-tertiary,#8e8e93) 14%,transparent);color:var(--dsw-alias-label-tertiary,#8e8e93);font-size:10px;line-height:16px;white-space:nowrap}.yxsl-snooze-time{font-weight:500;font-variant-numeric:tabular-nums;color:var(--dsw-alias-label-secondary,#c7c7cc)}
 .yxsl-snooze-wide{height:auto;min-height:18px;padding:1px 8px 1px 6px;gap:5px;font-size:11px;line-height:16px;white-space:normal;flex-wrap:wrap;max-width:100%}
 .yxsl-snooze-wide .yxsl-snooze-note{flex:0 1 auto;overflow-wrap:anywhere;color:var(--dsw-alias-label-secondary,#c7c7cc)}
@@ -580,8 +590,9 @@ window.__ModuleLoader__.load({
 @media (prefers-reduced-motion: reduce){.yxsl-running-ring circle{animation:none}}
 .yxsl-railicon{font-size:13px;line-height:1;width:16px;text-align:center;overflow:hidden}
 .yxsl-raildot{width:10px;height:10px;border-radius:50%;background:var(--tag,currentColor);box-shadow:inset 0 0 0 1px #0002}
-.yxsl-railflyout{flex:0 0 124px;width:124px;display:none;flex-direction:column;gap:2px;padding:6px 4px 6px 2px;overflow-y:auto;overflow-x:hidden;max-height:100%}
-/* .yxsl-rail:hover .yxsl-railflyout{display:flex} */
+.yxsl-railflyout{flex:0 0 200px;width:200px;display:none;flex-direction:column;gap:2px;padding:6px 4px 6px 2px;overflow-y:auto;overflow-x:hidden;max-height:100%}
+/* 悬停在全部上时显示所有分组 */
+.yxsl-railitem[data-key="__all"]:hover + .yxsl-railflyout{display:flex}
 .yxsl-railflyitem{display:flex;align-items:center;gap:8px;height:24px;padding:0 6px;border:0;border-radius:6px;background:transparent;color:inherit;font:inherit;font-size:12px;white-space:nowrap;text-align:left;width:100%;flex:none;cursor:pointer;box-sizing:border-box}
 .yxsl-railflyitem:hover{background:color-mix(in srgb,currentColor 8%,transparent)}
 .yxsl-railflyitem.is-on{background:color-mix(in srgb,var(--tag,currentColor) 16%,transparent)}
@@ -608,7 +619,7 @@ window.__ModuleLoader__.load({
 `;
     return {
       // Exposed pure helpers permit regression tests without a browser or private APIs.
-      matches, sessionMatches, statusOf, filterActive, filterSnapshot, protectOrder, filterSearch, sessionRows, followTarget, newSessions, autoTagPlan, DEFAULT_TAG, autoTags, rankSessions, rankPinned, runningIds, RUNNING_GRACE_MS, activeSnoozes, nextUnlock, unlockParts, unlockLabel, countable,
+      matches, sessionMatches, statusOf, filterActive, filterSnapshot, protectOrder, filterSearch, sessionRows, followTarget, newSessions, autoTagPlan, DEFAULT_TAG, autoTags, tagKind, showColor, showInSidebar, rankSessions, rankPinned, runningIds, RUNNING_GRACE_MS, activeSnoozes, nextUnlock, unlockParts, unlockLabel, countable,
       sessionBand, rankFolders, folderMarks, foldIconsHtml, scheduleOf, folderPathKey, folderHideRule, folderParents, hiddenFoldersOf,
       folderState, folderHeldUntil, folderManualTags, withFolderSnoozes, effectiveSnoozes, folderTagIds, sessionTagIds, tagsOf, foldersSupported,
       inject: ['slots', 'contextMenus', 'uiWorkspace'],
@@ -620,7 +631,7 @@ window.__ModuleLoader__.load({
         const ui = source({ loading: true, error: '', pending: false, modal: null, menuHost: null, adapter: false, expanded: [] });
         const filter = source({ ids: [], mode: 'any', untagged: false });
         // 悬停时临时套用的筛选：只影响渲染，不写 sessionStorage、不算用户的选择。
-        // const hover = source(null);
+        const hover = source(null);
         // 新会话只打默认标签「一直跑」，不再跟随当前筛选追加别的标签（2026-12-09 用户口径）。
         // 智能排序：置顶块和普通段用同一套规则（文件顶部内联的排序模块）。默认关。
         const tidy = source(false);
@@ -864,37 +875,39 @@ window.__ModuleLoader__.load({
             h('button', { key: color, type: 'button', className: 'yxsl-swatch', style: { '--tag': color },
               title: COLOR_NAMES[index], 'aria-label': COLOR_NAMES[index], 'aria-pressed': value === color, onClick: () => onChange(color) })));
         }
-        function Editor({ tag, sessionId, workspaceId, onDone }) {
+        function Editor({ tag, kind, sessionId, workspaceId, onDone }) {
+          // 分组和标签分开建：分组只填名字（不带颜色）；标签填名字 + 选颜色（不进左侧栏）。
+          const group = tag ? tagKind(tag) === 'group' : kind === 'group';
           const [name, setName] = React.useState(tag?.name || '');
           const [color, setColor] = React.useState(tag?.color || COLORS[0]);
-          const [sidebar, setSidebar] = React.useState(showInSidebar(tag));
-          const [colored, setColored] = React.useState(showColor(tag));
           const fixed = isWaiting(tag) || name.trim() === '等待中';
-          const display = fixed ? {} : { showInSidebar: sidebar, showColor: colored };
+          const stored = tag?.color && /^#[\da-f]{6}$/i.test(tag.color) ? tag.color.toUpperCase() : '';
+          const picked = group ? (stored || GROUP_COLOR) : color;
+          const display = fixed ? {} : group ? { showInSidebar: true, showColor: false } : { showInSidebar: false, showColor: true };
           const status = useSource(ui);
+          const preview = h('div', { className: 'yxsl-row' }, h('span', {}, '自定颜色'), h('label', { className: 'yxsl-swatch yxsl-colorpick', style: { '--tag': color }, title: '自定颜色' }, h('input', { type: 'color', value: color, 'aria-label': '自定颜色', onChange: event => setColor(event.target.value.toUpperCase()) })),
+            h('span', { className: 'yxsl-chip', style: { '--tag': color } }, h(TagIcon, { color, size: 14, filled: true }), h('span', {}, name || '标签预览')));
           return h('form', { className: 'yxsl-stack', onSubmit: async event => {
             event.preventDefault();
-            if (!(tag ? await mutate({ op: 'update', id: tag.id, name, color, ...display, expected: { name: tag.name, color: tag.color, ...displayOf(tag) } })
-              : await mutate({ op: 'create', name, color, ...display, ...(sessionId ? { sessionId } : {}) }))) return;
-            // 在文件夹上新建标签：建好顺手打在这个文件夹上（和会话上的「创建并打标」一样）
+            if (!(tag ? await mutate({ op: 'update', id: tag.id, name, color: picked, ...display, expected: { name: tag.name, color: tag.color, ...displayOf(tag) } })
+              : await mutate({ op: 'create', name, color: picked, ...display, ...(sessionId ? { sessionId } : {}) }))) return;
+            // 在文件夹上新建：建好顺手打在这个文件夹上（和会话上的「创建并打标」一样）
             if (!tag && workspaceId !== undefined) {
               const fresh = data.getSnapshot().tags.find(item => item.name.toLocaleLowerCase() === name.trim().toLocaleLowerCase());
               if (fresh) await queued({ op: 'folderTags', workspaceId, tagIds: [...folderTagsNow(data.getSnapshot(), workspaceId), fresh.id] });
             }
             onDone?.();
-          } }, h('label', { className: 'yxsl-stack', style: { gap: 6 } }, '标签名称',
+          } }, h('label', { className: 'yxsl-stack', style: { gap: 6 } }, group ? '分组名称' : '标签名称',
             h('input', { className: 'yxsl-input', value: name, maxLength: 64, required: true, autoFocus: true, readOnly: isWaiting(tag),
-              placeholder: '例如：论文、待整理、重要', onChange: event => setName(event.target.value) })),
-          fixed ? h('p', { className: 'yxsl-muted' }, '「等待中」保留特殊显示与排序规则。') : h('div', { className: 'yxsl-stack', style: { gap: 8 } },
-            h('label', { className: 'yxsl-row' }, h('input', { type: 'checkbox', checked: sidebar, onChange: event => setSidebar(event.target.checked) }), '显示在侧栏'),
-            h('label', { className: 'yxsl-row' }, h('input', { type: 'checkbox', checked: colored, onChange: event => setColored(event.target.checked) }), '显示颜色')),
-          (fixed || colored) && h(Palette, { value: color, onChange: setColor }),
-          (fixed || colored) && h('div', { className: 'yxsl-row' }, h('span', {}, '自定颜色'), h('label', { className: 'yxsl-swatch yxsl-colorpick', style: { '--tag': color }, title: '自定颜色' }, h('input', { type: 'color', value: color, 'aria-label': '自定颜色', onChange: event => setColor(event.target.value.toUpperCase()) })),
-            h('span', { className: 'yxsl-chip', style: { '--tag': color } }, h(TagIcon, { color, size: 14, filled: true }), h('span', {}, name || '标签预览'))),
+              placeholder: group ? '例如：维护、小任务、实验主线' : '例如：紧急、人类思考、自动', onChange: event => setName(event.target.value) })),
+          fixed ? h('p', { className: 'yxsl-muted' }, '「等待中」保留特殊显示与排序规则。')
+            : group ? h('p', { className: 'yxsl-muted' }, '分组进左侧栏和右键弹层的「分组」一栏，用来把会话归类、筛选；不带颜色。')
+              : h(React.Fragment, {}, h('p', { className: 'yxsl-muted' }, '标签只给会话上色，不进左侧栏。'),
+                h(Palette, { value: color, onChange: setColor }), preview),
           status.error && h('p', { role: 'alert', className: 'yxsl-error' }, status.error),
           h('div', { className: 'yxsl-row', style: { justifyContent: 'flex-end' } },
             h('button', { type: 'button', className: 'yxsl-btn', disabled: status.pending, onClick: onDone }, '取消'),
-            h('button', { type: 'submit', className: 'yxsl-btn', disabled: status.pending || !name.trim() }, status.pending ? '保存中…' : (sessionId || workspaceId !== undefined) && !tag ? '创建并打标' : '保存')));
+            h('button', { type: 'submit', className: 'yxsl-btn', disabled: status.pending || !name.trim() }, status.pending ? '保存中…' : tag ? '保存' : (sessionId || workspaceId !== undefined) ? '创建并打标' : '创建')));
         }
         function FilterPanel() {
           const state = useSource(data), f = useSource(filter), status = useSource(ui);
@@ -941,6 +954,53 @@ window.__ModuleLoader__.load({
           const appearance = state.appearance === 'marks' ? 'marks' : 'tint';
           const catalog = useSource(sessions);
           const when = value => value ? new Intl.DateTimeFormat('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }).format(value) : '';
+          const kindName = kind => (kind === 'group' ? '分组' : '标签');
+          // 同一类里上下移：只和同类相邻项交换位置，把整条顺序用 reorder 写回（另一类的位置不动）。
+          const moveInKind = (tag, direction) => {
+            const kind = tagKind(tag), ids = state.tags.map(item => item.id);
+            const peers = state.tags.filter(item => tagKind(item) === kind).map(item => item.id);
+            const other = peers[peers.indexOf(tag.id) + (direction === 'up' ? -1 : 1)];
+            if (!other) return;
+            const from = ids.indexOf(tag.id), to = ids.indexOf(other);
+            [ids[from], ids[to]] = [ids[to], ids[from]];
+            void mutate({ op: 'reorder', ids });
+          };
+          // 分组和标签分两张卡片列，各带各的「新建」按钮。
+          const tagSection = kind => {
+            const list = state.tags.filter(tag => tagKind(tag) === kind);
+            const name = kindName(kind);
+            return h(React.Fragment, {},
+              h('div', { className: 'yxsl-card' }, status.loading ? '读取中…' : !list.length ? h('div', { className: 'yxsl-empty' }, `还没有${name}，先建一个吧。`) :
+                list.map((tag, index) => {
+                  const rows = sessionRows(state.assignments, tag.id, catalog.items, catalog.archived);
+                  const deleted = rows.filter(row => row.state === 'deleted').length;
+                  const archived = rows.filter(row => row.state === 'archived').length;
+                  const open = status.expanded.includes(tag.id);
+                  const count = `${rows.length} 个会话关联${deleted || archived ? `（${[deleted && `${deleted} 个已删除`, archived && `${archived} 个已归档`].filter(Boolean).join('，')}）` : ''}`;
+                  return h('div', { key: tag.id },
+                    h('div', { className: 'yxsl-tagrow' },
+                      h('span', { className: 'yxsl-chip', style: { '--tag': tagTone(tag) } }, h(TagIcon, { color: tagTone(tag), filled: true }), h('span', {}, tag.name)),
+                      h('span', { className: 'yxsl-muted', title: isWaiting(tag) ? '保留特殊行为' : '在编辑' + name + '中调整' }, isWaiting(tag) ? '特殊' : name),
+                      rows.length ? h('button', { className: 'yxsl-count yxsl-grow', 'aria-expanded': open, onClick: () => updateUI({ expanded: open ? status.expanded.filter(id => id !== tag.id) : [...status.expanded, tag.id] }) }, count) : h('span', { className: 'yxsl-count yxsl-grow' }, count),
+                      h('button', { className: 'yxsl-btn', onClick: () => openModal({ kind: 'edit', tag }) }, '编辑'),
+                      h('button', { className: 'yxsl-btn yxsl-danger', onClick: () => openModal({ kind: 'remove', tag }) }, '删除'),
+                      h('span', { className: 'yxsl-order' },
+                        h('button', { className: 'yxsl-btn', 'aria-label': `上移${tag.name}`, disabled: !index || status.pending, onClick: () => moveInKind(tag, 'up') }, '↑'),
+                        h('button', { className: 'yxsl-btn', 'aria-label': `下移${tag.name}`, disabled: index === list.length - 1 || status.pending, onClick: () => moveInKind(tag, 'down') }, '↓'))),
+                    open && h('div', { className: 'yxsl-sessions' }, rows.map(row => h('div', { key: row.id, className: 'yxsl-session' },
+                      row.state === 'deleted' ? h('b', { className: 'yxsl-grow' }, row.title)
+                        : h('button', { type: 'button', className: 'yxsl-open yxsl-grow', title: '打开会话', onClick: () => openSession(row.id, close) }, row.title),
+                      row.state !== 'active' && h('span', { className: 'yxsl-mark' }, row.state === 'deleted' ? '已删除' : '已归档'),
+                      h('span', { className: 'yxsl-muted' }, [when(row.updatedAt), row.workspace].filter(Boolean).join(' · ')),
+                      h('button', { className: 'yxsl-btn yxsl-unlink', title: '取消关联', 'aria-label': '取消关联', onClick: () => assign(row.id, tag.id, false) },
+                        h('svg', { width: 11, height: 11, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.8, strokeLinecap: 'round', 'aria-hidden': true },
+                          h('path', { d: 'M6 6l12 12M18 6L6 18' })))))));
+                })),
+              h('div', { className: 'yxsl-actions' },
+                h('button', { className: 'yxsl-btn yxsl-create', onClick: () => openModal({ kind: 'create', tagKind: kind }) },
+                  h('svg', { width: 14, height: 14, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.8, strokeLinecap: 'round', 'aria-hidden': true }, h('path', { d: 'M12 5v14M5 12h14' })),
+                  '新建' + name)));
+          };
           return h('section', { className: 'yxsl yxsl-settings' },
             h('div', { className: 'yxsl-lead' },
               h('p', { className: 'yxsl-muted' }, '用标签整理会话。右键会话 → 标签即可打标；同一会话可拥有多个标签。'),
@@ -964,37 +1024,13 @@ window.__ModuleLoader__.load({
               h('p', { className: 'yxsl-muted' }, '文件夹也有自己的标签：默认是里面会话标签的并集（自动汇总），右键文件夹 → 标签改过之后以手动为准，里面的会话都算带上；右键文件夹 → 置顶，排在最前面。')),
             h('div', { className: 'yxsl-field' },
               h('div', { className: 'yxsl-fieldhead' }, h('span', { className: 'yxsl-label' }, '新会话默认标签')),
-              h('p', { className: 'yxsl-muted' }, '新会话只自动打「' + DEFAULT_TAG + '」，不再跟随当前筛选追加别的标签。不用了在会话上右键取消。')),
-            h('div', { className: 'yxsl-card' }, status.loading ? '读取中…' : !state.tags.length ? h('div', { className: 'yxsl-empty' }, '还没有标签，先创建一个吧。') :
-              state.tags.map((tag, index) => {
-                const rows = sessionRows(state.assignments, tag.id, catalog.items, catalog.archived);
-                const deleted = rows.filter(row => row.state === 'deleted').length;
-                const archived = rows.filter(row => row.state === 'archived').length;
-                const open = status.expanded.includes(tag.id);
-                const count = `${rows.length} 个会话关联${deleted || archived ? `（${[deleted && `${deleted} 个已删除`, archived && `${archived} 个已归档`].filter(Boolean).join('，')}）` : ''}`;
-                return h('div', { key: tag.id },
-                  h('div', { className: 'yxsl-tagrow' },
-                    h('span', { className: 'yxsl-chip', style: { '--tag': tagTone(tag) } }, h(TagIcon, { color: tagTone(tag), filled: true }), h('span', {}, tag.name)),
-                    h('span', { className: 'yxsl-muted', title: isWaiting(tag) ? '保留特殊行为' : '在编辑标签中调整' }, isWaiting(tag) ? '特殊' : [showInSidebar(tag) && '侧栏', showColor(tag) && '颜色'].filter(Boolean).join(' · ') || '只打标'),
-                    rows.length ? h('button', { className: 'yxsl-count yxsl-grow', 'aria-expanded': open, onClick: () => updateUI({ expanded: open ? status.expanded.filter(id => id !== tag.id) : [...status.expanded, tag.id] }) }, count) : h('span', { className: 'yxsl-count yxsl-grow' }, count),
-                    h('button', { className: 'yxsl-btn', onClick: () => openModal({ kind: 'edit', tag }) }, '编辑'),
-                    h('button', { className: 'yxsl-btn yxsl-danger', onClick: () => openModal({ kind: 'remove', tag }) }, '删除'),
-                    h('span', { className: 'yxsl-order' },
-                      h('button', { className: 'yxsl-btn', 'aria-label': `上移${tag.name}`, disabled: !index || status.pending, onClick: () => mutate({ op: 'move', id: tag.id, direction: 'up' }) }, '↑'),
-                      h('button', { className: 'yxsl-btn', 'aria-label': `下移${tag.name}`, disabled: index === state.tags.length - 1 || status.pending, onClick: () => mutate({ op: 'move', id: tag.id, direction: 'down' }) }, '↓'))),
-                  open && h('div', { className: 'yxsl-sessions' }, rows.map(row => h('div', { key: row.id, className: 'yxsl-session' },
-                    row.state === 'deleted' ? h('b', { className: 'yxsl-grow' }, row.title)
-                      : h('button', { type: 'button', className: 'yxsl-open yxsl-grow', title: '打开会话', onClick: () => openSession(row.id, close) }, row.title),
-                    row.state !== 'active' && h('span', { className: 'yxsl-mark' }, row.state === 'deleted' ? '已删除' : '已归档'),
-                    h('span', { className: 'yxsl-muted' }, [when(row.updatedAt), row.workspace].filter(Boolean).join(' · ')),
-                    h('button', { className: 'yxsl-btn yxsl-unlink', title: '取消关联', 'aria-label': '取消关联', onClick: () => assign(row.id, tag.id, false) },
-                      h('svg', { width: 11, height: 11, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.8, strokeLinecap: 'round', 'aria-hidden': true },
-                        h('path', { d: 'M6 6l12 12M18 6L6 18' })))))));
-              })),
-            h('div', { className: 'yxsl-actions' },
-              h('button', { className: 'yxsl-btn yxsl-create', onClick: () => openModal({ kind: 'create' }) },
-                h('svg', { width: 14, height: 14, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.8, strokeLinecap: 'round', 'aria-hidden': true }, h('path', { d: 'M12 5v14M5 12h14' })),
-                '新建标签')));
+              h('p', { className: 'yxsl-muted' }, '新会话自动打默认标签「' + DEFAULT_TAG + '」（库里还在的话）；如果当前正停在某个分组下新建，新会话默认放进这个分组。不用了在会话上右键取消。')),
+            h('div', { className: 'yxsl-field' },
+              h('div', { className: 'yxsl-fieldhead' }, h('span', { className: 'yxsl-label' }, '分组'), h('span', { className: 'yxsl-muted' }, '进左侧栏和右键弹层的左栏，用来归类、筛选；不带颜色')),
+              tagSection('group')),
+            h('div', { className: 'yxsl-field' },
+              h('div', { className: 'yxsl-fieldhead' }, h('span', { className: 'yxsl-label' }, '标签'), h('span', { className: 'yxsl-muted' }, '只给会话上色，不进左侧栏')),
+              tagSection('label')));
         }
         /**
          * 雪藏的标志 + 原因：行上的小胶囊和悬浮卡片共用这一份，
@@ -1068,6 +1104,10 @@ window.__ModuleLoader__.load({
           const state = useSource(data), status = useSource(ui);
           const tags = isFolder ? folderTagsNow(state, workspaceId) : idsFor(state, sessionId);
           const manual = isFolder && folderManual(state, workspaceId) !== null;
+          // 弹出栏里直接改名 / 删除，不用打开设置页（用户 2026-12-29）。
+          const [editing, setEditing] = React.useState(null);
+          const [draft, setDraft] = React.useState('');
+          const [confirming, setConfirming] = React.useState(null);
           // 光标移出弹层就收起（用户 2026-12-09：「光标移开标签框就可以收起标签选择框了」）。
           // 弹层是 portal 到宿主的菜单里的，mouseleave 不一定触发，所以直接看指针落点：
           // 出框超过 24px（防止贴边抖动）就收，留 200ms 宽限。
@@ -1086,31 +1126,63 @@ window.__ModuleLoader__.load({
             document.addEventListener('pointermove', onMove, true);
             return () => { if (timer) clearTimeout(timer); document.removeEventListener('pointermove', onMove, true); };
           }, []);
+          const saveName = async tag => {
+            const name = draft.trim();
+            if (!name || name === tag.name) { setEditing(null); return; }
+            const done = await mutate({ op: 'update', id: tag.id, name, color: tag.color,
+              showInSidebar: tag.showInSidebar !== false, showColor: tag.showColor !== false,
+              expected: { name: tag.name, color: tag.color, ...displayOf(tag) } });
+            if (done) setEditing(null);
+          };
+          const removeTag = async tag => {
+            if (await mutate({ op: 'remove', id: tag.id })) setConfirming(null);
+          };
           const row = tag => {
             const checked = tags.includes(tag.id);
-            return h('button', { key: tag.id, type: 'button', role: 'menuitemcheckbox',
-              className: 'yxsl-filteritem', 'aria-checked': checked, 'aria-disabled': status.pending,
-              onClick: event => {
-                event.stopPropagation();
-                if (isFolder) {
-                  // 在当前有效标签的基础上加 / 减，结果作为手动列表写回；之后不再跟着里面的会话变
-                  const current = folderTagsNow(data.getSnapshot(), workspaceId);
-                  void queued({ op: 'folderTags', workspaceId, tagIds: checked ? current.filter(id => id !== tag.id) : [...current, tag.id] });
-                  return;
-                }
-                const current = idsFor(data.getSnapshot(), sessionId);
-                void assign(sessionId, tag.id, !current.includes(tag.id));
-              } },
-              h('span', { className: 'yxsl-filtericon' }, h(TagListIcon, { tag, size: 16 })),
-              h('span', { className: 'yxsl-grow' }, tag.name),
-              h('span', { className: 'yxsl-filtercheck', 'aria-hidden': true }, checked ? '✓' : ''));
+            const waiting = isWaiting(tag), busy = status.pending || status.loading;
+            if (editing === tag.id) {
+              return h('div', { key: tag.id, className: 'yxsl-pickerrow yxsl-inlineform' },
+                h('span', { className: 'yxsl-filtericon' }, h(TagListIcon, { tag, size: 16 })),
+                h('input', { className: 'yxsl-input yxsl-inlineinput', value: draft, maxLength: 64, autoFocus: true, 'aria-label': '新名称',
+                  onChange: event => setDraft(event.target.value),
+                  onKeyDown: event => { if (event.key === 'Enter') { event.preventDefault(); void saveName(tag); } else if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); setEditing(null); } } }),
+                h('button', { type: 'button', className: 'yxsl-btn', disabled: busy || !draft.trim(), onClick: event => { event.stopPropagation(); void saveName(tag); } }, '保存'),
+                h('button', { type: 'button', className: 'yxsl-btn', disabled: busy, onClick: event => { event.stopPropagation(); setEditing(null); } }, '取消'));
+            }
+            if (confirming === tag.id) {
+              return h('div', { key: tag.id, className: 'yxsl-pickerrow yxsl-inlineform' },
+                h('span', { className: 'yxsl-grow' }, `删除${tagKind(tag) === 'group' ? '分组' : '标签'}「${tag.name}」？`),
+                h('button', { type: 'button', className: 'yxsl-btn yxsl-danger', disabled: busy, onClick: event => { event.stopPropagation(); void removeTag(tag); } }, '确认删除'),
+                h('button', { type: 'button', className: 'yxsl-btn', disabled: busy, onClick: event => { event.stopPropagation(); setConfirming(null); } }, '取消'));
+            }
+            return h('div', { key: tag.id, className: 'yxsl-pickerrow' },
+              h('button', { type: 'button', role: 'menuitemcheckbox',
+                className: 'yxsl-filteritem', 'aria-checked': checked, 'aria-disabled': status.pending,
+                onClick: event => {
+                  event.stopPropagation();
+                  if (isFolder) {
+                    // 在当前有效标签的基础上加 / 减，结果作为手动列表写回；之后不再跟着里面的会话变
+                    const current = folderTagsNow(data.getSnapshot(), workspaceId);
+                    void queued({ op: 'folderTags', workspaceId, tagIds: checked ? current.filter(id => id !== tag.id) : [...current, tag.id] });
+                    return;
+                  }
+                  const current = idsFor(data.getSnapshot(), sessionId);
+                  void assign(sessionId, tag.id, !current.includes(tag.id));
+                } },
+                h('span', { className: 'yxsl-filtericon' }, h(TagListIcon, { tag, size: 16 })),
+                h('span', { className: 'yxsl-grow' }, tag.name),
+                h('span', { className: 'yxsl-filtercheck', 'aria-hidden': true }, checked ? '✓' : '')),
+              !waiting && h('button', { type: 'button', className: 'yxsl-rowact', title: '改名', 'aria-label': '改名' + tag.name, disabled: busy,
+                onClick: event => { event.stopPropagation(); setConfirming(null); setEditing(tag.id); setDraft(tag.name); } }, '✎'),
+              !waiting && h('button', { type: 'button', className: 'yxsl-rowact', title: '删除', 'aria-label': '删除' + tag.name, disabled: busy,
+                onClick: event => { event.stopPropagation(); setEditing(null); setConfirming(tag.id); } }, '×'));
           };
-          // 左栏分组（过滤用），右栏颜色标签（只上色）。两栏各自多选，互不影响。
+          // 左栏分组（进左侧栏，用来归类筛选、不带颜色），右栏标签（只上色，不进左侧栏）。两栏各自多选，互不影响。
           const column = (label, hint, list) => h('div', { className: 'yxsl-pickercol', role: 'group', 'aria-label': label },
             h('div', { className: 'yxsl-pickercolhead' }, label, h('span', { className: 'yxsl-pickercolhint' }, hint)),
-            h('div', { className: 'yxsl-filterlist' }, ...list.map(row)));
+            h('div', { className: 'yxsl-filterlist' }, list.length ? list.map(row) : h('p', { className: 'yxsl-muted yxsl-pickercolhint' }, label === '分组' ? '还没有分组' : '还没有标签')));
           const groups = state.tags.filter(tag => tagKind(tag) === 'group');
-          const colors = state.tags.filter(tag => tagKind(tag) === 'color');
+          const labels = state.tags.filter(tag => tagKind(tag) === 'label');
           // 这个会话所在的文件夹手动维护标签时，它的有效标签是文件夹的（见 tagsOf）：在选择器里说清楚，免得以为改了没生效
           const catalog = useSource(sessions);
           const seat = isFolder ? '' : catalog.workspaceOf?.[sessionId];
@@ -1121,7 +1193,7 @@ window.__ModuleLoader__.load({
               : (follows ? `以所在文件夹「${follows}」为准 · 这里改的是它自己的标签，文件夹改回「自动汇总」后才生效` : '两栏都能多选 · 每次修改立即保存')),
             h('div', { className: 'yxsl-pickercols' },
               column('分组', '进左侧栏，用来过滤', groups),
-              column('颜色标签', '只上色，不进左侧栏', colors)));
+              column('标签', '只上色，不进左侧栏', labels)));
         }
         function Hover({ sessionId }) {
           const state = useSource(data), catalog = useSource(sessions);
@@ -1129,13 +1201,13 @@ window.__ModuleLoader__.load({
           const { until, folder: fromFolder, note: reason } = snoozeOf(state, sessionId, workspaceId);
           const held = until > Date.now();
           const note = held ? reason : '';
-          // return h('div', { className: 'yxsl yxsl-hover' },
-          //   ...tagsOf(state, sessionId, workspaceId).map(id => {
-          //     const tag = state.tags.find(tag => tag.id === id);
-          //     return tag && h('span', { key: id, className: 'yxsl-chip', style: { '--tag': tagTone(tag) } }, h(TagIcon, { size: 12, color: tagTone(tag) }), tag.name);
-          //   }),
-          //   // 雪藏的标志和原因也渲染在这里：鼠标停上去就能看到当初为什么压下去。
-          //   held && h(SnoozePill, { sessionId, until, note, compact: false, folder: fromFolder }));
+            return h('div', { className: 'yxsl yxsl-hover' },
+            ...tagsOf(state, sessionId, workspaceId).map(id => {
+              const tag = state.tags.find(tag => tag.id === id);
+              return tag && h('span', { key: id, className: 'yxsl-chip', style: { '--tag': tagTone(tag) } }, h(TagIcon, { size: 12, color: tagTone(tag) }), tag.name);
+            }),
+            // 雪藏的标志和原因也渲染在这里：鼠标停上去就能看到当初为什么压下去。
+            held && h(SnoozePill, { sessionId, until, note, compact: false, folder: fromFolder }));
         }
         function Modal({ modal }) {
           const ref = React.useRef(null), status = useSource(ui);
@@ -1154,17 +1226,19 @@ window.__ModuleLoader__.load({
             document.addEventListener('keydown', key, true);
             return () => { document.removeEventListener('keydown', key, true); if (previous?.isConnected) previous.focus(); };
           }, []);
-          const title = { create: '新建标签', edit: '编辑标签', remove: '删除标签' }[modal.kind];
+          const group = modal.tag ? tagKind(modal.tag) === 'group' : modal.kind === 'create' && modal.tagKind === 'group';
+          const noun = group ? '分组' : '标签';
+          const title = modal.kind === 'create' ? '新建' + noun : modal.kind === 'edit' ? '编辑' + noun : '删除' + noun;
           return h('div', { className: 'yxsl yxsl-backdrop', onPointerDown: event => { if (event.target === event.currentTarget) closeModal(); } },
             h('div', { ref, role: 'dialog', 'aria-modal': true, 'aria-label': title, className: 'yxsl-dialog yxsl-stack' },
               h('div', { className: 'yxsl-row' }, h(TagIcon, { size: 20 }), h('h2', { className: 'yxsl-grow' }, title),
-                h('button', { className: 'yxsl-btn', 'aria-label': '关闭标签对话框', onClick: closeModal, disabled: status.pending }, '×')),
-              ['create', 'edit'].includes(modal.kind) && h(Editor, { tag: modal.tag, sessionId: modal.sessionId, workspaceId: modal.workspaceId, onDone: closeModal }),
-              modal.kind === 'remove' && h(React.Fragment, {}, h('p', {}, `删除「${modal.tag.name}」及其所有会话关联？会话本身不会删除。`),
+                h('button', { className: 'yxsl-btn', 'aria-label': '关闭' + noun + '对话框', onClick: closeModal, disabled: status.pending }, '×')),
+              ['create', 'edit'].includes(modal.kind) && h(Editor, { tag: modal.tag, kind: modal.tagKind, sessionId: modal.sessionId, workspaceId: modal.workspaceId, onDone: closeModal }),
+              modal.kind === 'remove' && h(React.Fragment, {}, h('p', {}, `删除${noun}「${modal.tag.name}」及其所有会话关联？会话本身不会删除。`),
                 status.error && h('p', { role: 'alert', className: 'yxsl-error' }, status.error),
                 h('button', { className: 'yxsl-btn yxsl-danger', disabled: status.pending, onClick: async () => {
                   if (await mutate({ op: 'remove', id: modal.tag.id })) closeModal();
-                } }, '确认删除标签'))));
+                } }, '确认删除' + noun))));
         }
         function Overlay() {
           const status = useSource(ui);
@@ -1177,7 +1251,7 @@ window.__ModuleLoader__.load({
         put('settings.section', Settings, { label: '会话标签' });
         put('settings.section.icon', TagIcon);
         put('sidebar.session.row.trailing', Marks);
-        // put('sidebar.session.row.hover', Hover);
+        put('sidebar.session.row.hover', Hover);
         // 按钮条从左到右：归档(100) → 标签(150) → 置顶(200)。
         // 用户 2026-12-09：「按钮上置顶放最右边，标签放倒二」。
         put('sidebar.workspaces.session.row.action', TagButton, { order: 150 });
@@ -1198,19 +1272,25 @@ window.__ModuleLoader__.load({
           id: NS, target: NS, order: 10000, observe: () => [data, ui],
           resolve: ({ sessionId, workspaceId }) => {
             const status = ui.getSnapshot();
+            const blocked = status.loading || status.pending;
+            // 分组和标签各有各的新建入口，不再用一个「新建标签」混着建。
+            const createItems = extra => [
+              { id: 'create-group', label: '＋ 新建分组…', afterContent: true, separatorBefore: true, disabled: blocked,
+                run: () => openModal({ kind: 'create', tagKind: 'group', ...extra }) },
+              { id: 'create-label', label: '＋ 新建标签…', afterContent: true, disabled: blocked,
+                run: () => openModal({ kind: 'create', tagKind: 'label', ...extra }) },
+            ];
             // 文件夹的标签选择器下面：新建（建好就打在这个文件夹上）、改回自动汇总、完成
             if (workspaceId !== undefined) {
               return [
-                { id: 'create', label: '＋ 新建标签…', afterContent: true, separatorBefore: true, disabled: status.loading || status.pending,
-                  run: () => openModal({ kind: 'create', workspaceId }) },
+                ...createItems({ workspaceId }),
                 ...(folderManual(data.getSnapshot(), workspaceId) ? [{ id: 'auto', label: '改回自动汇总', afterContent: true, disabled: status.pending,
                   run: () => { void mutate({ op: 'folderAuto', workspaceId }); } }] : []),
                 { id: 'done', label: '完成', afterContent: true, run: () => {} },
               ];
             }
             return [
-              { id: 'create', label: '＋ 新建标签…', afterContent: true, separatorBefore: true, disabled: status.loading || status.pending,
-                run: () => openModal({ kind: 'create', sessionId }) },
+              ...createItems({ sessionId }),
               ...(idsFor(data.getSnapshot(), sessionId).length ? [{ id: 'clear', label: '清除此会话标签', afterContent: true, disabled: status.pending,
                 run: async () => { await mutate({ op: 'clear', sessionId }); } }] : []),
               { id: 'done', label: '完成', afterContent: true, run: () => {} },
@@ -1346,10 +1426,9 @@ window.__ModuleLoader__.load({
                     return h('span', { className: 'yxsl-activity', title: summary, style: { '--activity-color': entry.activityColor || '#38BDF8' } },
                       h('span', { style: { width: percent + '%' }, 'aria-hidden': true }));
                   };
+                  // 左侧栏显示「全部」和所有分组（新建的分组要立即出现在这里，不再写死只显示「维护」）。
                   const entries = [
                     { key: '__all', name: '全部', tint: 'var(--dsw-alias-label-primary,currentColor)', icon: '🗂', active: allOn },
-                    ...STATUS_ENTRIES.filter(entry => !entry.groupedOnly || grouped).map(entry => ({ ...entry, active: view === entry.status })),
-                    { key: '__untagged', name: '未打标', tint: 'var(--dsw-alias-label-tertiary,#888)', icon: '○', activityColor: '#94A3B8', active: f.untagged === true },
                   ];
                   const sidebarTags = state.tags.filter(showInSidebar);
                   const activityColors = ['#4ADE80', '#2DD4BF', '#A78BFA', '#FBBF24', '#60A5FA', '#FB923C', '#F472B6'];
@@ -1374,7 +1453,8 @@ window.__ModuleLoader__.load({
                       entry.glyph ? h('span', { className: 'yxsl-railicon', style: { color: entry.tint } }, entry.glyph)
                         : entry.shape ? h(TagSymbol, { shape: entry.shape, size: 14, color: entry.activityColor }) : entry.icon
                         ? h('span', { className: 'yxsl-railicon', style: { color: entry.tint, filter: entry.plain ? 'grayscale(1)' : undefined } }, entry.icon)
-                        : h('span', { className: 'yxsl-raildot', style: { '--tag': entry.tint } }),
+                        // 没有图标的：和弹层里的 TagListIcon 一样画标签轮廓（原来侧栏画圆点、弹层画标签，两处不一致）
+                        : h('span', { className: 'yxsl-railicon', style: { color: entry.tint } }, h(TagIcon, { size: 14, filled: !entry.plain })),
                       !entry.status && running > 0 && h('svg', { className: 'yxsl-running-ring', width: 16, height: 20, viewBox: '0 0 16 20' },
                         h('circle', { cx: 8, cy: 10, r: 7, pathLength: 100, fill: 'none', stroke: 'currentColor', strokeWidth: 1.5, strokeDasharray: '34 66', strokeLinecap: 'round' })),
                       !entry.status && waiting > 0 && h('svg', { className: 'yxsl-waiting-mark', width: 8, height: 8, viewBox: '0 0 8 8' },
@@ -1388,16 +1468,25 @@ window.__ModuleLoader__.load({
                   const railRows = entries.map(entry => h('button', {
                     key: 'r:' + entry.key, type: 'button', title: entry.name, 'aria-label': accessibleName(entry), 'aria-pressed': entry.active,
                     className: 'yxsl-railitem' + (entry.active ? ' is-on' : ''), style: { '--tag': entry.tint },
+                    'data-key': entry.key,
+                    onMouseEnter: entry.key === '__all' ? () => hover.set(previewOf(entry.key)) : undefined,
                     onClick: () => { commit(entry); },
                   }, glyph(entry), entry.status ? null : activity(entry)));
-                  const flyRows = entries.map(entry => h('button', {
+                  // 悬停在全部上时显示所有分组（状态分组 + 所有标签）
+                  const allGroups = [
+                    ...STATUS_ENTRIES.filter(entry => !entry.groupedOnly || grouped).map(entry => ({ ...entry, active: view === entry.status })),
+                    { key: '__untagged', name: '未打标', tint: 'var(--dsw-alias-label-tertiary,#888)', icon: '○', activityColor: '#94A3B8', active: f.untagged === true },
+                    ...state.tags.filter(showInSidebar).map(tag => ({ key: tag.id, name: tag.name, tint: tagTone(tag), icon: tag.icon || '', shape: tagSymbol(tag.icon), activityColor: showColor(tag) ? tone(tag.color) : '#94A3B8', plain: !showColor(tag), active: oneOn(tag.id) })),
+                  ];
+                  const flyRows = allGroups.map(entry => h('button', {
                     key: 'f:' + entry.key, type: 'button', 'aria-label': accessibleName(entry), 'aria-pressed': entry.active,
                     className: 'yxsl-railflyitem' + (entry.active ? ' is-on' : ''), style: { '--tag': entry.tint },
-                    onClick: () => { commit(entry); },
+                    onMouseEnter: () => hover.set(previewOf(entry.key)),
+                    onClick: () => { hover.set(null); commit(entry); },
                   },
                   h('span', { className: 'yxsl-railflyname' }, entry.name),
-                  h('span', { className: 'yxsl-railcount', title: entry.status === 'empty' ? '没有可见会话的文件夹数' : '未归档、有标题的会话数' }, String(counts.get(entry.key)?.total || 0))));
-                  return h('nav', { className: 'yxsl yxsl-rail', 'aria-label': '标签页签' },
+                  h('span', { className: 'yxsl-railcount', title: entry.status === 'empty' ? '没有可见会话的文件夹数' : entry.key === '__untagged' ? '未打标会话数' : '未归档、有标题的会话数' }, String(counts.get(entry.key)?.total || 0))));
+                  return h('nav', { className: 'yxsl yxsl-rail', 'aria-label': '标签页签', onMouseLeave: () => hover.set(null) },
                     h('div', { className: 'yxsl-railscroll' }, ...railRows),
                     h('div', { className: 'yxsl-railflyout', role: 'group', 'aria-label': '标签' }, ...flyRows));
                 }
@@ -1409,13 +1498,13 @@ window.__ModuleLoader__.load({
                   render() { return this.state.failed ? null : this.props.children; }
                 }
                 function Browser(props) {
-                  const state = useSource(data), f = useSource(filter);
-                  // 悬停预览：临时把会话列表切到那个标签，移开就回到已确定的筛选。
-                  const active = f;
+                  const state = useSource(data), f = useSource(filter), hovering = useSource(hover);
+                  // 悬停在全部上时：临时把会话列表切到悬停的标签，移开就回到已确定的筛选。
+                  const active = hovering || f;
                   // 按标签看的时候不掺已归档的会话：归档的只在"全部"里由原生逻辑处理。
                   const catalog = useSource(sessions);
                   const archived = React.useMemo(() => new Set(catalog.archived || []), [catalog.archived]);
-                  // 新会话自动打标：只打默认标签「一直跑」。
+                  // 新会话自动打标：默认标签 + 当前停留的分组（筛选只有这个分组时）。
                   // known：上一轮见过的 id 和其中还空白的；autoTagged：这个客户端自己打过标的会话，用户手动取消后不再补打。
                   const known = React.useRef(null), autoTagged = React.useRef(new Set());
                   const rawSnapshot = typeof props.useSessions === 'function' ? props.useSessions(value => value) : null;
@@ -1427,11 +1516,10 @@ window.__ModuleLoader__.load({
                     if (!rawSnapshot.ids.length || !state.tags.length || !catalog.ready) return;
                     const born = newSessions(known.current, rawSnapshot.ids, rawSnapshot.byId, Date.now());
                     known.current = born.next;
-                    // 判断"要不要补默认标签"只能看有没有「一直跑」本身。
-                    // 之前看的是"有没有任何标签"：空白会话先被手动打了维护，再发第一条消息时，
-                    // 这条就永久拿不到默认标签了（2026-12-09 用户：「你怎么打的是维护啊？」）。
-                    const defaultId = state.tags.find(tag => tag.name === DEFAULT_TAG)?.id;
-                    const hasDefault = id => !!defaultId && idsFor(state, id).includes(defaultId);
+                    // 这一轮新会话该带的标签：默认标签，加上当前停留的分组（筛选只有一个标签时）。
+                    const wanted = autoTags(state.tags, f);
+                    // 判断"要不要补"看这些标签是不是已经都在身上（「一直跑」或当前分组已有一个就不重复补）。
+                    const hasDefault = id => wanted.length > 0 && wanted.every(tag => idsFor(state, id).includes(tag.id));
                     const plan = autoTagPlan(born, { archived, autoTagged: autoTagged.current, hasDefault });
                     if (!plan.length) return;
                     // mutate 同一时刻只跑一个（上一个没回来就直接放弃），所以这里排队 await，不并发。
@@ -1441,12 +1529,13 @@ window.__ModuleLoader__.load({
                     for (const id of plan) {
                         // 走 assign 而不是 mutate：mutate 在「有别的请求没回来」时直接返回失败，
                         // 新建会话那一刻常有请求在飞，标签就会被永久丢掉（2026-12-10 用户反馈）。
-                        for (const tag of autoTags(state.tags)) {
+                        for (const tag of wanted) {
+                          if (idsFor(data.getSnapshot(), id).includes(tag.id)) continue;
                           if (await assign(id, tag.id, true)) autoTagged.current.add(id);
                         }
                       }
                     })();
-                  }, [rawSnapshot, state.tags, state.assignments, catalog.ready]);
+                  }, [rawSnapshot, state.tags, state.assignments, catalog.ready, f.ids.join(','), f.untagged, f.status]);
                   // 智能排序（规则版）：订阅官方视图存储，把排序值写成自定义项、顺序写进手动账本。
                   // 官方渲染在非「最近更新」时一律读账本；宿主的顺序同步只在「手动排序」下运行，
                   // 所以不需要包组件、掐同步或禁拖拽（拖拽 / 选原生两项会自然退出）。
@@ -1766,7 +1855,7 @@ window.__ModuleLoader__.load({
             queued = false;
             if (!alive) return;
             const state = data.getSnapshot(), workspaceOf = sessions.getSnapshot().workspaceOf || {};
-            const selectedTagId = followTarget(filter.getSnapshot());
+            const selectedTagId = followTarget(hover.getSnapshot() || filter.getSnapshot());
             for (const row of document.querySelectorAll('[data-row-key^="session:"]')) {
               // 有效标签（见 tagsOf）：所在文件夹手动设过就以文件夹为准，否则自己的
               const id = row.getAttribute('data-row-key').slice(8), ids = new Set(tagsOf(state, id, workspaceOf[id]));
@@ -1861,7 +1950,7 @@ window.__ModuleLoader__.load({
           function schedule() { if (!queued) { queued = true; queueMicrotask(scan); } }
           const observer = new MutationObserver(schedule);
           observer.observe(document.body, { childList: true, subtree: true });
-          const stopData = data.subscribe(schedule), stopFilter = filter.subscribe(schedule); // , stopHover = hover.subscribe(schedule);
+          const stopData = data.subscribe(schedule), stopFilter = filter.subscribe(schedule), stopHover = hover.subscribe(schedule);
           const stopFolders = folders.subscribe(schedule), stopFolder = folder.subscribe(schedule);
           // 用户点了文件夹行：记下是手动点收（原来是展开的）还是手动点开。自动展开据此不去碰用户动过的文件夹。
           const onFolderClick = event => {

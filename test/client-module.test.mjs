@@ -112,15 +112,21 @@ test('sessionMatches：状态视图只看会话的实时状态、和标签互斥
   assert.equal(module.filterSearch({ items: [{ sessionId: 'r1' }, { sessionId: 'b' }] }, state, view('running'), {}, live).items.length, 1, '搜索结果也按状态视图筛');
 });
 
-test('autoTags：新会话只打默认标签「一直跑」，不跟随当前筛选', async () => {
+test('autoTags：新会话打默认标签「一直跑」；停在某个分组（单标签筛选）下新建时，默认放进这个分组', async () => {
   const module = await load();
   assert.equal(module.DEFAULT_TAG, '一直跑');
-  const run = { id: 'run', name: '一直跑' }, think = { id: 'think', name: '深度思考' };
+  const run = { id: 'run', name: '一直跑' }, think = { id: 'think', name: '深度思考' }, maint = { id: 'maint', name: '维护', showInSidebar: true, showColor: false };
   // vm 沙箱里造出来的数组原型不同，只把标签名摊平到本域再比较。
-  const names = tags => [...module.autoTags(tags)].map(tag => tag.name);
-  assert.deepEqual(names([run, think]), ['一直跑'], '只带默认标签');
-  assert.deepEqual(names([think]), [], '没有默认标签时什么都不打');
-  assert.deepEqual(names([]), [], '标签还没读回来：什么都不打');
+  const names = tags => [...module.autoTags(...tags)].map(tag => tag.name);
+  assert.deepEqual(names([[run, think]]), ['一直跑'], '只带默认标签');
+  assert.deepEqual(names([[think]]), [], '没有默认标签时什么都不打');
+  assert.deepEqual(names([[]]), [], '标签还没读回来：什么都不打');
+  // 停在某个分组下新建：默认带上这个分组（以及默认标签）
+  const one = id => ({ ids: [id], mode: 'any', untagged: false });
+  assert.deepEqual(names([[think, maint], one('maint')]), ['维护'], '没有默认标签时，带上当前分组');
+  assert.deepEqual(names([[run, maint], one('maint')]), ['一直跑', '维护'], '有默认标签时两个都带');
+  assert.deepEqual(names([[run, maint], { ids: [], mode: 'any', untagged: false }]), ['一直跑'], '全部视图不跟');
+  assert.deepEqual(names([[run, maint], { ids: ['maint', 'think'], mode: 'any', untagged: false }]), ['一直跑'], '多选不跟');
 });
 
 test('newSessions：新出现且空白或刚建的算新会话；老的空白会话第一次被用到也算', async () => {
