@@ -13,7 +13,7 @@
   - 标签库加 `progress`（默认 `active`）；新 op `{op:"progress", value:"pinned"|"active"|"all"}`；`labels.config.json` 可写 `progress`；打开旧库自动补默认。
   - 设置页加「进度条统计范围」下拉：只统计置顶会话 / 只统计未雪藏会话 / 全部会话。
   - 左侧页签计数按档位算：`pinned` 只在置顶会话里算（百分比 = 置顶里在跑 / 置顶总数）；`active` 不算雪藏（原行为）；`all` 连雪藏一起算。页签提示和飞出层的数量用同一份 counts（`，只算置顶会话` / `，已雪藏 n 条不计入` / `，含雪藏`）。
-- 测试：132 条（+3：类别规则与 applyTagAssignment、store progress op、config progress、设置页下拉与三档统计）；`npm test` 全过；e2e 三套重跑全过；README / API 表同步。
+- 测试：132 条（+5：类别规则 / applyTagAssignment 两条、store progress op、config progress、设置页下拉与三档统计）；`npm test` 全过；e2e 三套重跑全过；README / API 表同步。
 
 ## 1.7.11 — 2026-12-30（会话自己改过分组就覆盖所在文件夹的手动标签）
 
