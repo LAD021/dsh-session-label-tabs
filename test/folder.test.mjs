@@ -898,7 +898,7 @@ test('「无任务」只对文件夹有意义：单列表视图里不出这个�
   // app.rail(tree, '无任务').props.onClick();
   app.setView({ ...GROUPED, groupBy: 'flat' });
   tree = app.draw();
-  assert.equal(railItems(app, tree).map(node => node.props.title).join(','), '全部,无分组,维护', '左侧栏显示全部、无分组和维护');
+  assert.equal(railItems(app, tree).map(node => node.props.title).join(','), '全部,无分组,要我把关,维护', '左侧栏显示全部、无分组、要我把关和维护');
   assert.equal(seenIds(app), 's-pin,s-idle,s-run,s-hold', '单列表里不按「无任务」筛会话');
   // 状态入口不在左侧栏中显示，无法点击
   // app.rail(tree, '等我').props.onClick();
@@ -1013,7 +1013,7 @@ test('左侧栏页签条显示「全部」和所有分组（新建的分组马�
   ];
   const app = await boot({ payload: { ...PAYLOAD, tags, assignments: {} } });
   const tree = app.draw();
-  assert.deepEqual(railItems(app, tree).map(node => node.props.title), ['全部', '无分组', '维护', '分组', '新分组'], '所有分组都在页签条，标签不在；无分组排第二');
+  assert.deepEqual(railItems(app, tree).map(node => node.props.title), ['全部', '无分组', '要我把关', '维护', '分组', '新分组'], '所有分组都在页签条，标签不在；无分组排第二、要我把关第三');
   // 图标一致性：有图标的画图标；没有图标的回退成标签轮廓（和弹层里一样），不再画成圆点
   const texts = node => typeof node === 'string' ? node : Array.isArray(node) ? node.map(texts).join('')
     : (node && typeof node === 'object' ? texts(node.children) : '');
@@ -1023,13 +1023,40 @@ test('左侧栏页签条显示「全部」和所有分组（新建的分组马�
     const svg = app.find(glyph, n => n.type === 'svg').length;
     return { dot, svg, text: texts(glyph) };
   });
-  const [all, nogroup, maint, grp, fresh] = iconGlyph(tree);
+  const [all, nogroup, waiting, maint, grp, fresh] = iconGlyph(tree);
   assert.equal(all.text, '🗂', '全部仍是它的图标');
-  assert.equal(nogroup.text, '∅', '无分组有自动分组的图标');
+  assert.equal(nogroup.text, '📭', '无分组有自动分组的图标');
+  assert.equal(waiting.text, '✋', '要我把关有自动分组的图标');
   assert.equal(maint.text, '🔧');
   assert.equal(grp.text, '📁');
   assert.equal(fresh.dot, 0, '没有图标的分组不是圆点了');
   assert.equal(fresh.svg, 1, '没有图标的分组画标签轮廓（和弹层一致）');
+});
+
+test('自动分组「要我把关」：= 等你处理的会话（审批 / 提问）；点了只留下这些会话，再点取消；悬停预览每个分组都带 emoji', async () => {
+  const app = await boot({ catalog: VISIBLE });
+  app.statuses.set('s-idle', { pendingInteraction: { kind: 'approval' } });
+  let tree = app.draw();
+  assert.equal(app.rail(tree, '要我把关').props['aria-label'], '要我把关，1 个会话等你处理', '数和等用户处理的会话同一个来源');
+  app.rail(tree, '要我把关').props.onClick();
+  tree = app.draw();
+  assert.equal(seenIds(app), 's-idle', '只剩等你处理的会话');
+  assert.equal(app.rail(tree, '要我把关').props['aria-pressed'], true);
+  app.rail(tree, '要我把关').props.onClick();
+  app.draw();
+  assert.equal(seenIds(app), 's-pin,s-idle,s-run,s-hold', '再点一次取消');
+  // 悬停预览（飞出层）：每个分组行前面都有 emoji / 图标
+  const fly = app.find(tree, node => String(node?.className || '').includes('yxsl-railflyout'));
+  const flyRows = app.find(fly, node => String(node?.className || '').includes('yxsl-railflyitem'));
+  assert.ok(flyRows.length >= 4, '飞出层有分组行');
+  const emojiOf = name => {
+    const row = flyRows.find(node => JSON.stringify(node).includes(`"${name}"`));
+    const icon = app.find(row, node => String(node?.className || '').includes('yxsl-railflyicon'))[0];
+    return icon ? JSON.stringify(icon) : '';
+  };
+  assert.ok(emojiOf('无分组').includes('📭'), '无分组在预览里带 emoji');
+  assert.ok(emojiOf('要我把关').includes('✋'), '要我把关在预览里带 emoji');
+  assert.ok(emojiOf('维护').includes('🔧'), '维护在预览里带 emoji');
 });
 
 test('自动分组「无分组」：只看有效标签里有没有分组（只有颜色标签也算无分组）；点了只留下这些会话；再点取消', async () => {
@@ -1040,7 +1067,7 @@ test('自动分组「无分组」：只看有效标签里有没有分组（只�
   const payload = { ...PAYLOAD, tags, assignments: { 's-run': ['t-maint'], 's-pin': ['t-red'], 's-idle': [], 's-hold': ['t-maint', 't-red'] } };
   const app = await boot({ payload, catalog: VISIBLE });
   let tree = app.draw();
-  assert.deepEqual(railItems(app, tree).map(node => node.props.title), ['全部', '无分组', '维护'], '无分组固定在第二排');
+  assert.deepEqual(railItems(app, tree).map(node => node.props.title), ['全部', '无分组', '要我把关', '维护'], '无分组固定在第二排');
   // 无分组 = s-pin（只有颜色标签）+ s-idle（没有标签）= 2 条（s-hold 被雪藏不计入）
   assert.match(app.rail(tree, '无分组').props['aria-label'], /无分组，正在运行 0\/2/);
   app.rail(tree, '无分组').props.onClick();

@@ -603,6 +603,7 @@ window.__ModuleLoader__.load({
 .yxsl-railflyitem{display:flex;align-items:center;gap:8px;height:24px;padding:0 6px;border:0;border-radius:6px;background:transparent;color:inherit;font:inherit;font-size:12px;white-space:nowrap;text-align:left;width:100%;flex:none;cursor:pointer;box-sizing:border-box}
 .yxsl-railflyitem:hover{background:color-mix(in srgb,currentColor 8%,transparent)}
 .yxsl-railflyitem.is-on{background:color-mix(in srgb,var(--tag,currentColor) 16%,transparent)}
+.yxsl-railflyicon{flex:none;display:inline-flex;align-items:center;justify-content:center;width:18px;height:18px;font-size:13px;line-height:1;overflow:hidden}
 .yxsl-railflyname{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis}
 .yxsl-railcount{font-size:11px;opacity:.5;font-variant-numeric:tabular-nums}
 .yxsl-shellbody{flex:1 1 auto;min-width:0;min-height:0;height:100%;display:flex;flex-direction:column;overflow:hidden}
@@ -1374,7 +1375,8 @@ window.__ModuleLoader__.load({
                 // 「无任务」只对文件夹有意义，按工作区分组时才出现。
                 const statusGlyph = path => h('svg', { width: 14, height: 14, viewBox: '0 0 14 14', fill: 'none', stroke: 'currentColor', strokeWidth: 1.6, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true }, path);
                 const STATUS_ENTRIES = [
-                  { key: '__waiting', name: '等我', status: 'waiting', tint: 'light-dark(#9A5B00,#FBBF56)', glyph: statusGlyph(h('path', { d: 'M5 3.6v6.8M9 3.6v6.8' })) },
+                  // 「要我把关」：自动分组，= 等你处理的会话（审批 / 计划待审 / 提问），和会话行上的橙点是同一个来源
+                  { key: '__waiting', name: '要我把关', status: 'waiting', tint: 'light-dark(#9A5B00,#FBBF56)', icon: '✋', activityColor: '#FBBF56' },
                   { key: '__running', name: '在跑', status: 'running', tint: 'light-dark(#087C80,#54D8D1)', glyph: statusGlyph(h('circle', { cx: 7, cy: 7, r: 4.7, strokeDasharray: '9 21' })) },
                   { key: '__empty', name: '无任务', status: 'empty', tint: 'var(--dsw-alias-label-tertiary,#888)', glyph: statusGlyph(h('circle', { cx: 7, cy: 7, r: 4.7, strokeDasharray: '1.4 3.2' })), groupedOnly: true },
                 ];
@@ -1465,10 +1467,11 @@ window.__ModuleLoader__.load({
                     return h('span', { className: 'yxsl-activity', title: summary, style: { '--activity-color': entry.activityColor || '#38BDF8' } },
                       h('span', { style: { width: percent + '%' }, 'aria-hidden': true }));
                   };
-                  // 左侧栏显示「全部」、自动分组「无分组」（第二排）和所有分组。
+                  // 左侧栏显示「全部」、自动分组「无分组」「要我把关」（第二排起）和所有分组。
                   const entries = [
                     { key: '__all', name: '全部', tint: 'var(--dsw-alias-label-primary,currentColor)', icon: '🗂', active: allOn },
-                    { key: '__nogroup', name: '无分组', tint: 'var(--dsw-alias-label-tertiary,#888)', icon: '∅', activityColor: '#94A3B8', active: nogroupOn },
+                    { key: '__nogroup', name: '无分组', tint: 'var(--dsw-alias-label-tertiary,#888)', icon: '📭', activityColor: '#94A3B8', active: nogroupOn },
+                    { key: '__waiting', name: '要我把关', status: 'waiting', tint: 'light-dark(#9A5B00,#FBBF56)', icon: '✋', activityColor: '#FBBF56', active: view === 'waiting' },
                   ];
                   const sidebarTags = state.tags.filter(showInSidebar);
                   const activityColors = ['#4ADE80', '#2DD4BF', '#A78BFA', '#FBBF24', '#60A5FA', '#FB923C', '#F472B6'];
@@ -1519,15 +1522,21 @@ window.__ModuleLoader__.load({
                   const allGroups = [
                     ...STATUS_ENTRIES.filter(entry => !entry.groupedOnly || grouped).map(entry => ({ ...entry, active: view === entry.status })),
                     { key: '__untagged', name: '未打标', tint: 'var(--dsw-alias-label-tertiary,#888)', icon: '○', activityColor: '#94A3B8', active: f.untagged === true },
-                    { key: '__nogroup', name: '无分组', tint: 'var(--dsw-alias-label-tertiary,#888)', icon: '∅', activityColor: '#94A3B8', active: nogroupOn },
+                    { key: '__nogroup', name: '无分组', tint: 'var(--dsw-alias-label-tertiary,#888)', icon: '📭', activityColor: '#94A3B8', active: nogroupOn },
                     ...state.tags.filter(showInSidebar).map(tag => ({ key: tag.id, name: tag.name, tint: tagTone(tag), icon: tag.icon || '', shape: tagSymbol(tag.icon), activityColor: showColor(tag) ? tone(tag.color) : '#94A3B8', plain: !showColor(tag), active: oneOn(tag.id) })),
                   ];
+                  // 悬浮预览里每个分组都带上自己的 emoji / 图标
+                  const flyIcon = entry => entry.glyph ? h('span', { className: 'yxsl-railflyicon' }, entry.glyph)
+                    : entry.shape ? h('span', { className: 'yxsl-railflyicon' }, h(TagSymbol, { shape: entry.shape, size: 12, color: entry.tint }))
+                      : entry.icon ? h('span', { className: 'yxsl-railflyicon' }, entry.icon)
+                        : h('span', { className: 'yxsl-railflyicon' }, h(TagIcon, { size: 12, color: entry.tint }));
                   const flyRows = allGroups.map(entry => h('button', {
                     key: 'f:' + entry.key, type: 'button', 'aria-label': accessibleName(entry), 'aria-pressed': entry.active,
                     className: 'yxsl-railflyitem' + (entry.active ? ' is-on' : ''), style: { '--tag': entry.tint },
                     onMouseEnter: () => { openFlyout(); hover.set(previewOf(entry.key)); },
                     onClick: () => { setFlyoutOpen(false); hover.set(null); commit(entry); },
                   },
+                  flyIcon(entry),
                   h('span', { className: 'yxsl-railflyname' }, entry.name),
                   h('span', { className: 'yxsl-railcount', title: entry.status === 'empty' ? '没有可见会话的文件夹数' : entry.key === '__untagged' ? '未打标会话数' : '未归档、有标题的会话数' }, String(counts.get(entry.key)?.total || 0))));
                   return h('nav', { className: 'yxsl yxsl-rail', 'aria-label': '标签页签',
