@@ -1192,12 +1192,36 @@ window.__ModuleLoader__.load({
               !waiting && h('button', { type: 'button', className: 'yxsl-rowact', title: '删除', 'aria-label': '删除' + tag.name, disabled: busy,
                 onClick: event => { event.stopPropagation(); setEditing(null); setConfirming(tag.id); } }, '×'));
           };
+          // 自动分组「无分组」也在弹层里（和左侧栏第二排对应）：勾上 = 清掉这个会话 / 文件夹的所有分组标签。
+          const groupIdsOf = ids => ids.filter(id => {
+            const tag = state.tags.find(item => item.id === id);
+            return !!tag && tagKind(tag) === 'group';
+          });
+          const noGroupChecked = groupIdsOf(tags).length === 0;
+          const clearGroups = () => {
+            if (isFolder) {
+              const current = folderTagsNow(data.getSnapshot(), workspaceId);
+              void queued({ op: 'folderTags', workspaceId, tagIds: current.filter(id => !groupIdsOf([id]).length) });
+              return;
+            }
+            for (const id of groupIdsOf(idsFor(data.getSnapshot(), sessionId))) void assign(sessionId, id, false);
+          };
+          const autoRow = (key, name, checked, onClick, icon) => h('div', { key, className: 'yxsl-pickerrow' },
+            h('button', { type: 'button', role: 'menuitemcheckbox', className: 'yxsl-filteritem',
+              'aria-checked': checked, 'aria-disabled': status.pending, title: '自动分组：会话没有任何分组标签时算在这里',
+              onClick: event => { event.stopPropagation(); onClick(); } },
+              h('span', { className: 'yxsl-filtericon', style: { color: 'var(--dsw-alias-label-tertiary,#888)' } }, icon),
+              h('span', { className: 'yxsl-grow' }, name),
+              h('span', { className: 'yxsl-filtercheck', 'aria-hidden': true }, checked ? '✓' : '')));
           // 左栏分组（进左侧栏，用来归类筛选、不带颜色），右栏标签（只上色，不进左侧栏）。两栏各自多选，互不影响。
           const column = (label, hint, list) => h('div', { className: 'yxsl-pickercol', role: 'group', 'aria-label': label },
             h('div', { className: 'yxsl-pickercolhead' }, label, h('span', { className: 'yxsl-pickercolhint' }, hint)),
-            h('div', { className: 'yxsl-filterlist' }, list.length ? list.map(row) : h('p', { className: 'yxsl-muted yxsl-pickercolhint' }, label === '分组' ? '还没有分组' : '还没有标签')));
+            h('div', { className: 'yxsl-filterlist' }, list));
           const groups = state.tags.filter(tag => tagKind(tag) === 'group');
           const labels = state.tags.filter(tag => tagKind(tag) === 'label');
+          const noGroupRow = autoRow('__nogroup', '无分组', noGroupChecked, clearGroups, '📭');
+          const groupRows = [noGroupRow, ...groups.map(row)];
+          const labelRows = labels.length ? labels.map(row) : h('p', { className: 'yxsl-muted yxsl-pickercolhint' }, '还没有标签');
           // 这个会话所在的文件夹手动维护标签时，它的有效标签是文件夹的（见 tagsOf）：在选择器里说清楚，免得以为改了没生效
           const catalog = useSource(sessions);
           const seat = isFolder ? '' : catalog.workspaceOf?.[sessionId];
@@ -1207,8 +1231,8 @@ window.__ModuleLoader__.load({
               ? (manual ? '手动维护的标签 · 里面的会话都以这里为准 · 每次修改立即保存' : '自动汇总自文件夹里的会话 · 改一下就改成手动，之后里面的会话跟着文件夹走')
               : (follows ? `以所在文件夹「${follows}」为准 · 这里改的是它自己的标签，文件夹改回「自动汇总」后才生效` : '两栏都能多选 · 每次修改立即保存')),
             h('div', { className: 'yxsl-pickercols' },
-              column('分组', '进左侧栏，用来过滤', groups),
-              column('标签', '只上色，不进左侧栏', labels)));
+              column('分组', '进左侧栏，用来过滤', groupRows),
+              column('标签', '只上色，不进左侧栏', labelRows)));
         }
         function Hover({ sessionId }) {
           const state = useSource(data), catalog = useSource(sessions);
@@ -1375,8 +1399,7 @@ window.__ModuleLoader__.load({
                 // 「无任务」只对文件夹有意义，按工作区分组时才出现。
                 const statusGlyph = path => h('svg', { width: 14, height: 14, viewBox: '0 0 14 14', fill: 'none', stroke: 'currentColor', strokeWidth: 1.6, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true }, path);
                 const STATUS_ENTRIES = [
-                  // 「要我把关」：自动分组，= 等你处理的会话（审批 / 计划待审 / 提问），和会话行上的橙点是同一个来源
-                  { key: '__waiting', name: '要我把关', status: 'waiting', tint: 'light-dark(#9A5B00,#FBBF56)', icon: '✋', activityColor: '#FBBF56' },
+                  { key: '__waiting', name: '等我', status: 'waiting', tint: 'light-dark(#9A5B00,#FBBF56)', glyph: statusGlyph(h('path', { d: 'M5 3.6v6.8M9 3.6v6.8' })) },
                   { key: '__running', name: '在跑', status: 'running', tint: 'light-dark(#087C80,#54D8D1)', glyph: statusGlyph(h('circle', { cx: 7, cy: 7, r: 4.7, strokeDasharray: '9 21' })) },
                   { key: '__empty', name: '无任务', status: 'empty', tint: 'var(--dsw-alias-label-tertiary,#888)', glyph: statusGlyph(h('circle', { cx: 7, cy: 7, r: 4.7, strokeDasharray: '1.4 3.2' })), groupedOnly: true },
                 ];
@@ -1467,11 +1490,10 @@ window.__ModuleLoader__.load({
                     return h('span', { className: 'yxsl-activity', title: summary, style: { '--activity-color': entry.activityColor || '#38BDF8' } },
                       h('span', { style: { width: percent + '%' }, 'aria-hidden': true }));
                   };
-                  // 左侧栏显示「全部」、自动分组「无分组」「要我把关」（第二排起）和所有分组。
+                  // 左侧栏显示「全部」、自动分组「无分组」（第二排）和所有分组（和右键弹层同一套：真实分组都来自标签库）。
                   const entries = [
                     { key: '__all', name: '全部', tint: 'var(--dsw-alias-label-primary,currentColor)', icon: '🗂', active: allOn },
                     { key: '__nogroup', name: '无分组', tint: 'var(--dsw-alias-label-tertiary,#888)', icon: '📭', activityColor: '#94A3B8', active: nogroupOn },
-                    { key: '__waiting', name: '要我把关', status: 'waiting', tint: 'light-dark(#9A5B00,#FBBF56)', icon: '✋', activityColor: '#FBBF56', active: view === 'waiting' },
                   ];
                   const sidebarTags = state.tags.filter(showInSidebar);
                   const activityColors = ['#4ADE80', '#2DD4BF', '#A78BFA', '#FBBF24', '#60A5FA', '#FB923C', '#F472B6'];

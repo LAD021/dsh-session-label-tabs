@@ -146,8 +146,8 @@ test('悬停页签弹出所有标签名；划到某个标签，会话列表实�
   const tree = render(Browser(props));
   const railButtons = [];
   walk(tree, node => { if (String(node?.className || '').includes('yxsl-railitem')) railButtons.push(node); });
-  // 左侧栏显示「全部」、自动分组「无分组」「要我把关」和所有分组（PAYLOAD 里等待中、小任务都算分组）
-  assert.deepEqual(railButtons.map(node => node.props?.title), ['全部', '无分组', '要我把关', '等待中', '小任务'], '页签条应有 全部、无分组、要我把关 和两个分组');
+  // 左侧栏显示「全部」、自动分组「无分组」和所有分组（PAYLOAD 里等待中、小任务都算分组）
+  assert.deepEqual(railButtons.map(node => node.props?.title), ['全部', '无分组', '等待中', '小任务'], '页签条应有 全部、无分组 和两个分组');
 
   const flyRows = [];
   walk(tree, node => { if (String(node?.className || '').includes('yxsl-railflyitem')) flyRows.push(node); });
@@ -181,8 +181,8 @@ test('悬停页签弹出所有标签名；划到某个标签，会话列表实�
     const bar = button.children.find(child => child?.className === 'yxsl-activity');
     return [bar?.props.title, bar?.children[0]?.props.style.width];
   });
-  // 每个页签各有一条运行比例条（全部 + 无分组 + 要我把关 + 两个分组）
-  assert.ok(meters(railButtons).length === 5, '应有五个按钮，各带进度条');
+  // 每个页签各有一条运行比例条（全部 + 无分组 + 两个分组）
+  assert.ok(meters(railButtons).length === 4, '应有四个按钮，各带进度条');
   assert.ok(flyRows.every(row => !row.children.some(child => child?.className === 'yxsl-activity')), '展开菜单保留原来的文字和数量布局');
   // 由于左侧栏只显示全部，所以只检查是否有指示器
   // const indicators = button => {
