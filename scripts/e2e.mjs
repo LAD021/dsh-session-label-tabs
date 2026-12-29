@@ -220,9 +220,11 @@ async function tagScenario(browser, url) {
   const seeded = await seedSelection(context);
   await context.addInitScript(() => localStorage.setItem('youxia-session-labels:tidy', '1'));
   const page = await context.newPage();
-  const fixture = { id: 'tag-sort-test', name: '排序测试', color: '#4ADE80', icon: '▷' };
+  // 1.7.6 起分组（showInSidebar!==false，不带颜色、进左侧栏）和标签（showInSidebar===false，只上色）是两样东西
+  const fixture = { id: 'tag-sort-test', name: '排序测试', color: '#4ADE80', icon: '▷', showInSidebar: true, showColor: false };
   const plain = { id: 'tag-group-test', name: '无色分组测试', color: '#F87171', icon: '🔧', showInSidebar: true, showColor: false };
   const hidden = { id: 'tag-hidden-test', name: '隐藏页签测试', color: '#60A5FA', showInSidebar: false, showColor: true };
+  const colorTag = { id: 'tag-color-test', name: '颜色测试', color: '#4ADE80', icon: '', showInSidebar: false, showColor: true };
   const pickerTags = [
     ['一直跑', '▶', '#4ADE80', 'rgb(74, 222, 128)'],
     ['深度思考', '🧠', '#A78BFA', 'rgb(167, 139, 250)'],
@@ -243,7 +245,9 @@ async function tagScenario(browser, url) {
       return route.fulfill({ json: fixtureData });
     }
     if (route.request().method() !== 'GET') return route.abort();
-    const response = await route.fetch(), data = await response.json();
+    // 宿主中途没了（或收尾时被停掉）时 fetch 会抛；在路由回调里抛出去没人接，整个流程当场崩掉（同 scenario 的修法）
+    let response, data;
+    try { response = await route.fetch(); data = await response.json(); } catch { await route.abort().catch(() => {}); return; }
     if (!expected.length && data.sessions?.ready) {
       const pinned = new Set(data.sessions.pinned), archived = new Set(data.sessions.archived);
       // 真实库里可能有雪藏的会话（用户自己的）：雪藏的会被排到末尾并换掉时间显示，
@@ -255,14 +259,14 @@ async function tagScenario(browser, url) {
     }
     for (const [i, id] of expected.entries()) {
       data.sessions.items.find(x => x.sessionId === id).updatedAt = 1000 + i;
-      data.assignments[id] = [fixture.id];
+      data.assignments[id] = [fixture.id, colorTag.id];
     }
     for (const [i, [name, icon, color]] of pickerTags.entries()) {
       let tag = data.tags.find(tag => tag.name === name);
       if (!tag) data.tags.push(tag = { id: 'picker-' + i, name });
       Object.assign(tag, { icon, color, showInSidebar: true, showColor: false });
     }
-    data.tags.unshift(plain, hidden, fixture);
+    data.tags.unshift(plain, hidden, colorTag, fixture);
     data.appearance = 'tint';
     // 给一条不参与排序断言的会话造压制 + 原因：只验证悬浮卡片渲染，不动 expected 的行。
     if (expected.length) {
@@ -326,12 +330,12 @@ async function tagScenario(browser, url) {
     const orderBy = await mode();
     check('标签页：点选后保留智能排序，行序仍旧到新', orderBy === 'yxsl-smart-sort' && selected.join() === coloredIds.join(), '模式='+orderBy+'；'+selected.length+' 条测试会话');
     // 2026-12-09：用户要求「完全鲜艳」，标题直接用标签本色，不再做同色系深浅变化。
-    const titleColors = () => sidebar.locator('.yxsl-title-variant').evaluateAll(els => els.map(el => getComputedStyle(el).color));
+    const titleColors = () => sidebar.locator('.yxsl-title-color').evaluateAll(els => els.map(el => getComputedStyle(el).color));
     const shades = new Set(await titleColors());
     const fixtureRgb = 'rgb(74, 222, 128)';
     check('颜色标签的标题就是标签本色（不做深浅混色）', shades.size === 1 && shades.has(fixtureRgb), [...shades].join(' / ') || '没有染色标题');
     const rail = await page.locator('.yxsl-railitem').evaluateAll(els => els.map(el => el.title));
-    check('侧栏隐藏入口，无色分组放在有色入口后面', !rail.includes(hidden.name) && rail.includes(plain.name) && rail.indexOf(plain.name) > rail.indexOf(fixture.name));
+    check('侧栏只显示分组（group），不显示颜色标签（label）', !rail.includes(hidden.name) && !rail.includes(colorTag.name) && rail.includes(plain.name) && rail.includes(fixture.name));
     await page.locator('.yxsl-railitem[title="无色分组测试"]').click();
     const plainRow = sidebar.locator('[data-row-key="session:' + expected.at(-1) + '"]');
     await plainRow.waitFor();
@@ -618,6 +622,21 @@ async function folderScenario(browser, url) {
   await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 60000 });
   await page.waitForSelector('[data-row-key^="workspace:"]', { timeout: 120000 });
   const api = () => page.evaluate(async () => (await fetch('/youxia-session-labels/api')).json());
+  // 悬停「全部」展开的飞出层（1.7.6 起）：等我 / 在跑 / 无任务 / 未打标 / 无分组 / 各分组都在这里；左侧页签条只剩 全部、无分组、各分组。
+  const flyClick = async title => {
+    await page.mouse.move(5, 5);
+    await sleep(80);
+    await page.locator('.yxsl-railitem[title="全部"]').hover();
+    await sleep(250);
+    const found = await page.evaluate(title => {
+      const el = [...document.querySelectorAll('.yxsl-railflyitem')].find(item => item.querySelector('.yxsl-railflyname')?.textContent === title);
+      if (!el) return false;
+      el.click();
+      return true;
+    }, title);
+    if (!found) throw new Error('飞出层里找不到「' + title + '」');
+    await sleep(1500);
+  };
   // 官方把分组键（工作区 id；未分组是空串）写在 data-row-key 上。被藏起来的行是 display:none，offsetParent 为 null。
   // dots / tinted / tagged / colored / tagColor：文件夹行上的标签（标题后的色点、标题和文件夹图标按主标签着色）
   // icons / icon*：行上的图标组（1.6.0）。mark：行上完整的说明文字（只在悬停提示里，不画出来）
@@ -868,7 +887,7 @@ async function folderScenario(browser, url) {
       }
       check('清空之后，其余文件夹照规则显示', !lost1.length && !extra1.length,
         `「${tag.name}」应显示 ${want1.size} 个文件夹；漏掉 ${lost1.map(row => nameOf(row.key)).join(' , ') || '无'}；多出 ${extra1.join(' , ') || '无'}`);
-      await click('未打标');
+      await flyClick('未打标');
       const untaggedNow = await inView();
       check('清空之后，里面的会话算「未打标」', untaggedNow, `${who}${untaggedNow ? '在' : '不在'}「未打标」里`);
       if (!other) mark('文件夹手动换成别的标签（1.7.0）：没验到——标签库里没有第二个侧栏标签');
@@ -901,7 +920,7 @@ async function folderScenario(browser, url) {
         return { key: el.getAttribute('data-row-key').slice(8), dots: title ? Number(title.style.getPropertyValue('--yxsl-ntags') || 0) : -1, marked: title ? title.classList.contains('yxsl-foldtags') : false };
       }));
       const fresh = await api();
-      const colored = new Set((fresh.tags || []).filter(item => item.name !== '等待中' && item.showInSidebar === false).map(item => item.id));
+      const colored = new Set((fresh.tags || []).filter(item => item.name !== '等待中' && item.showInSidebar === false && item.showColor !== false).map(item => item.id));
       const expected = id => {
         const ws = fresh.sessions.workspaceOf?.[id];
         const ids = Array.isArray(fresh.folders?.[ws]?.tags) ? fresh.folders[ws].tags : (fresh.assignments?.[id] || []);
@@ -910,8 +929,11 @@ async function folderScenario(browser, url) {
       const titleOfSession = id => (fresh.sessions.items || []).find(entry => entry.sessionId === id)?.title || id;
       const wrong = dotRows.filter(row => row.dots !== expected(row.key) || row.marked !== (expected(row.key) > 0));
       const withDots = dotRows.filter(row => row.dots > 0);
-      check('会话行上的色点：和文件夹行同一个口径——有效标签里的颜色标签（不进左侧栏的）最多三个，画在标题后面；分组不带颜色不画', !wrong.length && withDots.some(row => row.key === ruleSample.pickSession),
-        `显示着的会话行 ${dotRows.length} 个，带色点的 ${withDots.length} 个（${withDots.map(row => `「${titleOfSession(row.key)}」${row.dots} 个`).join('、')}）；不对的 ${wrong.slice(0, 3).map(row => `「${titleOfSession(row.key)}」画了 ${row.dots} 个，应为 ${expected(row.key)} 个`).join('，') || '无'}`);
+      // 标签库里现在只有分组（没有颜色标签）：那就不该有任何一个色点；有颜色标签时要求样本那行画出来
+      const hasLabels = colored.size > 0;
+      check('会话行上的色点：和文件夹行同一个口径——有效标签里的颜色标签（不进左侧栏的）最多三个，画在标题后面；分组不带颜色不画',
+        !wrong.length && (hasLabels ? withDots.some(row => row.key === ruleSample.pickSession) : withDots.length === 0),
+        `显示着的会话行 ${dotRows.length} 个，带色点的 ${withDots.length} 个（${withDots.map(row => `「${titleOfSession(row.key)}」${row.dots} 个`).join('、')}）；标签库里的颜色标签 ${colored.size} 个；不对的 ${wrong.slice(0, 3).map(row => `「${titleOfSession(row.key)}」画了 ${row.dots} 个，应为 ${expected(row.key)} 个`).join('，') || '无'}`);
       // 截图（DSH_E2E_SHOT）：文件夹正点开着，把它和里面的会话行截下来
       if (process.env.DSH_E2E_SHOT) {
         await page.mouse.move(900, 600);
@@ -930,7 +952,7 @@ async function folderScenario(browser, url) {
   for (let i = 0; i < 12; i++) { seen.add((await dom()).map(row => row.key + (row.shown ? '' : '?')).join('|')); await sleep(150); }
   check('静止时文件夹顺序不抖（约 2 秒内连采 12 次完全相同）', seen.size === 1, `出现过 ${seen.size} 种`);
 
-  // ── 1.5.0：状态入口（等我 / 在跑 / 无任务）。还是只读。 ──────────────
+  // ── 状态入口（等我 / 在跑 / 无任务）与未打标：1.7.6 起都在悬停「全部」的飞出层里；左侧页签条 = 全部、无分组、标签库里的所有分组。还是只读。 ──────────────
   // 隔离宿主里没有在跑、也没有等用户处理的会话（官方状态表不经过接口，造不出来），「等我」「在跑」只能验到：
   // 入口在、说法对、点下去除了当前新会话所在的文件夹其余都藏起来。「无任务」能完整验——显示着的正好是没有可见会话的文件夹。
   // 某个文件夹行底下显示着的文字（到下一个文件夹行为止）：用来认「里面只有当前那条空白新会话」的文件夹
@@ -947,11 +969,14 @@ async function folderScenario(browser, url) {
     for (const row of rows) if (!/新会话|New Session/.test(await folderText(row.key))) out.push(nameOf(row.key));
     return out;
   };
-  const railInfo = title => page.$eval(`.yxsl-railitem[title="${title}"]`, el => ({
-    pressed: el.getAttribute('aria-pressed') === 'true', label: el.getAttribute('aria-label') || '',
-    meters: el.querySelectorAll('.yxsl-activity').length, badges: el.querySelectorAll('.yxsl-running-ring, .yxsl-waiting-mark').length }));
+  const flyInfo = title => page.evaluate(title => {
+    const el = [...document.querySelectorAll('.yxsl-railflyitem')].find(item => item.querySelector('.yxsl-railflyname')?.textContent === title);
+    return el ? { pressed: el.getAttribute('aria-pressed') === 'true', label: el.getAttribute('aria-label') || '',
+      meters: el.querySelectorAll('.yxsl-activity').length, badges: el.querySelectorAll('.yxsl-running-ring, .yxsl-waiting-mark').length } : null;
+  }, title);
   const railNames = await page.$$eval('.yxsl-railitem', els => els.map(el => el.getAttribute('title')));
-  check('左侧栏的入口顺序：全部 → 等我 → 在跑 → 无任务 → 未打标 → 各标签', railNames.slice(0, 5).join('|') === '全部|等我|在跑|无任务|未打标', railNames.join(' | '));
+  const groupNames = (state.tags || []).filter(item => item.showInSidebar !== false).map(item => item.name);
+  check('左侧栏入口顺序：全部、无分组，然后是标签库里的所有分组（单一源头）', railNames.join('|') === ['全部', '无分组', ...groupNames].join('|'), railNames.join(' | '));
   // 界面验收用（DSH_E2E_SHOT=<目录>）：把左侧的入口条和会话列表截下来。收起时只有图标，鼠标移上去展开才看得到名字和数量，两种都截。
   // 截图不动用户的窗口（这是无头页面），所以「自己打开自己测、截图才算数」在这里做。
   const shotDir = process.env.DSH_E2E_SHOT || '';
@@ -998,26 +1023,24 @@ async function folderScenario(browser, url) {
   }
   const statusLabels = {};
   for (const [title, word] of [['等我', '个会话等你处理'], ['在跑', '个会话正在运行'], ['无任务', '个文件夹没有会话']]) {
-    const info = await railInfo(title);
-    statusLabels[title] = info.label;
-    check(`「${title}」入口：读出来的是数量；没有进度条，不叠转圈和角标`, !info.pressed && new RegExp(`^${title}，\\d+ ${word}$`).test(info.label) && info.meters === 0 && info.badges === 0,
-      `${info.label}；进度条 ${info.meters}，角标 ${info.badges}`);
+    const info = await flyInfo(title);
+    statusLabels[title] = info?.label || '';
+    check(`「${title}」入口（飞出层）：读出来的是数量；没有进度条，不叠转圈和角标`, !!info && !info.pressed && new RegExp(`^${title}，\\d+ ${word}$`).test(info.label) && info.meters === 0 && info.badges === 0,
+      `${info?.label}；进度条 ${info?.meters}，角标 ${info?.badges}`);
   }
   for (const title of ['等我', '在跑']) {
-    await page.$eval(`.yxsl-railitem[title="${title}"]`, el => el.click());
-    await sleep(1200);
+    await flyClick(title);
     const after = (await dom()).filter(row => row.key !== '' && row.shown);
     const extra = await unexplainedShown(after);
-    const info = await railInfo(title);
-    check(`点「${title}」：隔离宿主里没有这种会话，除了当前新会话所在的文件夹，其余文件夹都藏起来；入口是选中态`, info.pressed && !extra.length,
+    const info = await flyInfo(title);
+    check(`点「${title}」：隔离宿主里没有这种会话，除了当前新会话所在的文件夹，其余文件夹都藏起来；入口是选中态`, !!info?.pressed && !extra.length,
       `显示着的文件夹 ${after.length} 个；说不通的 ${extra.join(' , ') || '无'}`);
     if (shotDir && title === '等我') await shotSide('status-waiting.png');
   }
   await page.$eval('.yxsl-railitem[title="全部"]', el => el.click());
   await sleep(800);
   const emptyFolders = real.filter(row => row.key && !total(row.key));
-  await page.$eval('.yxsl-railitem[title="无任务"]', el => el.click());
-  await sleep(1200);
+  await flyClick('无任务');
   const emptyRows = (await dom()).filter(row => row.key !== '');
   const emptyShown = emptyRows.filter(row => row.shown);
   const emptyExtra = await unexplainedShown(emptyShown.filter(row => total(row.key)));
@@ -1050,7 +1073,7 @@ async function folderScenario(browser, url) {
     const ids = Array.isArray(manual) ? manual : [...new Set((members[ws] || []).flatMap(id => state.assignments?.[id] || []))];
     return state.tags.filter(tag => ids.includes(tag.id));
   };
-  const colored = ws => effective(ws).filter(tag => tag.name === '等待中' || tag.showInSidebar === false);
+  const colored = ws => effective(ws).filter(tag => tag.name === '等待中' || (tag.showInSidebar === false && tag.showColor !== false));
   const marked = await dom();
   // 主标签：有效标签里第一个开了颜色的。行上的颜色变量 = 它的颜色（#8E8E93 这个灰换成 #6E6E73，和会话标题同一个换法）
   const main = ws => state.appearance === 'marks' ? null : colored(ws)[0] || null;

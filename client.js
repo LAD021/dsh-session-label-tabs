@@ -504,17 +504,26 @@ window.__ModuleLoader__.load({
       for (const id of shown) for (let at = parents[id]; at !== undefined && !keep.has(at); at = parents[at]) keep.add(at);
       return ids.filter(id => !keep.has(id));
     }
-    function sessionRows(assignments, tagId, sessions, archivedIds) {
-      const archived = new Set(archivedIds);
-      return Object.keys(assignments).filter(id => assignments[id].includes(tagId)).map(id => {
-        const session = sessions.find(item => item.sessionId === id);
+    // 设置页列「这个标签下的会话」：和侧栏同一个口径（有效标签）——所在文件夹手动设过标签就以文件夹为准，
+    // 文件夹自动汇总的才看会话自己的标签。所以设置页的数量和侧栏页签上的数量对得上。
+    function sessionRows(state, tagId, sessions, archivedIds, workspaceOf = {}) {
+      const archived = new Set(archivedIds || []);
+      const items = sessions || [];
+      const ids = new Set(Object.keys(state.assignments || {}));
+      for (const item of items) if (item?.sessionId) ids.add(item.sessionId);
+      for (const [sessionId, workspaceId] of Object.entries(workspaceOf || {})) if (folderManual(state, workspaceId) !== null) ids.add(sessionId);
+      return [...ids].filter(id => tagsOf(state, id, workspaceOf[id]).includes(tagId)).map(id => {
+        const session = items.find(item => item.sessionId === id);
         const gone = !session || session.exists === false;
+        const workspaceId = workspaceOf[id];
         return {
           id,
           title: session?.title || (gone ? '已删除的会话' : '未命名会话'),
           updatedAt: session?.updatedAt || 0,
           workspace: session?.workspace || '',
           state: gone ? 'deleted' : archived.has(id) ? 'archived' : 'active',
+          // 所在文件夹手动维护标签时，这一条是跟着文件夹来的：改会话自己的标签不生效，列表里也不给「取消关联」
+          inherited: workspaceId ? folderManual(state, workspaceId) !== null : false,
         };
       }).sort((a, b) => Number(a.state !== 'active') - Number(b.state !== 'active') || b.updatedAt - a.updatedAt || a.title.localeCompare(b.title, 'zh'));
     }
@@ -644,7 +653,7 @@ window.__ModuleLoader__.load({
         const filter = source({ ids: [], mode: 'any', untagged: false });
         // 悬停时临时套用的筛选：只影响渲染，不写 sessionStorage、不算用户的选择。
         const hover = source(null);
-        // 新会话只打默认标签「一直跑」，不再跟随当前筛选追加别的标签（2026-12-09 用户口径）。
+        // 新会话的自动打标见 autoTags：默认标签「一直跑」（库里还在时）+ 当前停着的单个分组（2026-12-29 口径）。
         // 智能排序：置顶块和普通段用同一套规则（文件顶部内联的排序模块）。默认关。
         const tidy = source(false);
         // 文件夹优先：侧栏按文件夹（工作区）分组时，文件夹行和会话走同一套状态、筛选、排序。默认开（用户 2026-12-17：「一切都以文件夹为主」「把会话和文件夹用同样的逻辑来管理」）。
@@ -955,7 +964,7 @@ window.__ModuleLoader__.load({
             return h(React.Fragment, {},
               h('div', { className: 'yxsl-card' }, status.loading ? '读取中…' : !list.length ? h('div', { className: 'yxsl-empty' }, `还没有${name}，先建一个吧。`) :
                 list.map((tag, index) => {
-                  const rows = sessionRows(state.assignments, tag.id, catalog.items, catalog.archived);
+                  const rows = sessionRows(state, tag.id, catalog.items, catalog.archived, catalog.workspaceOf);
                   const deleted = rows.filter(row => row.state === 'deleted').length;
                   const archived = rows.filter(row => row.state === 'archived').length;
                   const open = status.expanded.includes(tag.id);
@@ -974,8 +983,9 @@ window.__ModuleLoader__.load({
                       row.state === 'deleted' ? h('b', { className: 'yxsl-grow' }, row.title)
                         : h('button', { type: 'button', className: 'yxsl-open yxsl-grow', title: '打开会话', onClick: () => openSession(row.id, close) }, row.title),
                       row.state !== 'active' && h('span', { className: 'yxsl-mark' }, row.state === 'deleted' ? '已删除' : '已归档'),
+                      row.inherited && h('span', { className: 'yxsl-mark', title: '所在文件夹手动维护标签：会话跟着文件夹走，要改请改文件夹的标签' }, '跟文件夹'),
                       h('span', { className: 'yxsl-muted' }, [when(row.updatedAt), row.workspace].filter(Boolean).join(' · ')),
-                      h('button', { className: 'yxsl-btn yxsl-unlink', title: '取消关联', 'aria-label': '取消关联', onClick: () => assign(row.id, tag.id, false) },
+                      !row.inherited && h('button', { className: 'yxsl-btn yxsl-unlink', title: '取消关联', 'aria-label': '取消关联', onClick: () => assign(row.id, tag.id, false) },
                         h('svg', { width: 11, height: 11, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.8, strokeLinecap: 'round', 'aria-hidden': true },
                           h('path', { d: 'M6 6l12 12M18 6L6 18' })))))));
                 })),
@@ -1184,7 +1194,7 @@ window.__ModuleLoader__.load({
             h('button', { type: 'button', role: 'menuitemcheckbox', className: 'yxsl-filteritem',
               'aria-checked': checked, 'aria-disabled': status.pending, title: '自动分组：会话没有任何分组标签时算在这里',
               onClick: event => { event.stopPropagation(); onClick(); } },
-              h('span', { className: 'yxsl-filtericon', style: { color: 'var(--dsw-alias-label-tertiary,#888)' } }, icon),
+              h('span', { className: 'yxsl-filtericon' }, h('span', { className: 'yxsl-tag-glyph', 'aria-hidden': true, style: { color: 'var(--dsw-alias-label-tertiary,#888)' } }, icon)),
               h('span', { className: 'yxsl-grow' }, name),
               h('span', { className: 'yxsl-filtercheck', 'aria-hidden': true }, checked ? '✓' : '')));
           // 左栏分组（进左侧栏，用来归类筛选、不带颜色），右栏标签（只上色，不进左侧栏）。两栏各自多选，互不影响。
@@ -1571,7 +1581,8 @@ window.__ModuleLoader__.load({
                     onMouseEnter: entry.key === '__all' ? () => { openFlyout(); hover.set(previewOf(entry.key)); }
                       : () => { if (flyoutOpen) closeFlyoutSoon(); },
                     onFocus: entry.key === '__all' ? openFlyout : undefined,
-                    onClick: () => { commit(entry); },
+                    // 点了一个页签就收起飞出层（不然它还盖着列表，鼠标一移过去才收起）
+                    onClick: () => { cancelFlyoutClose(); setFlyoutOpen(false); hover.set(null); commit(entry); },
                     ...dragProps(entry),
                   }, glyph(entry), entry.status ? null : activity(entry)));
                   // 悬停在全部上时显示所有分组（状态分组 + 所有标签）
@@ -2041,7 +2052,8 @@ window.__ModuleLoader__.load({
               if (previous && previous !== title) { clearFolderTitle(previous); folderTouched.delete(row); }
               if (!title) continue;
               const shown = tags.filter(showColor).slice(0, 3);
-              title.classList.add('yxsl-foldtags');
+              // 只有真的画色点时才加这个类（它带「给色点留的右内边距」）；分组不带颜色时不能留占位
+              title.classList.toggle('yxsl-foldtags', shown.length > 0);
               title.style.setProperty('--yxsl-ntags', String(shown.length));
               for (let index = 0; index < 3; index++) title.style.setProperty('--yxsl-t' + (index + 1), shown[index] ? tone(shown[index].color) : 'transparent');
               title.classList.toggle('yxsl-title-color', !!primary);

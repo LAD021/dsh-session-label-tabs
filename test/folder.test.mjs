@@ -773,6 +773,40 @@ test('文件夹行上的标签：文件夹图标和标题按主标签着色、�
   }
 });
 
+test('分组不带颜色：只有分组的文件夹标题不加色点占位类（yxsl-foldtags）、不着色', async () => {
+  const app = await boot();
+  const row = app.addRow('workspace:w-run');
+  app.draw();
+  // w-run 自动汇总出「维护」（分组，showColor:false）
+  assert.equal(row.title.classes.has('yxsl-foldtags'), false, '没有色点就不加占位类');
+  assert.equal(row.title.props.get('--yxsl-ntags'), '0');
+  assert.equal(row.title.classes.has('yxsl-title-color'), false, '分组不给标题着色');
+  assert.equal(row.classes.has('yxsl-foldcolor'), false);
+});
+
+test('设置页按有效标签列会话（和侧栏同口径）：手动文件夹里的会话算文件夹的标签，标「跟文件夹」且不给取消关联', async () => {
+  const tags = [{ id: 't-maint', name: '维护', color: '#60A5FA', icon: '🔧', showInSidebar: true, showColor: false }];
+  const payload = { ...PAYLOAD, tags, assignments: { 's-run': ['t-maint'], 's-idle': [] }, folders: { 'w-idle': { tags: ['t-maint'] } } };
+  const app = await boot({ payload, catalog: VISIBLE });
+  app.draw();
+  let settings = app.paint('settings.section:');
+  const counts = app.find(settings, node => node.type === 'button' && String(node.props?.className || '').includes('yxsl-count'));
+  assert.equal(counts.length, 1);
+  assert.equal(String(counts[0].children[0]), '2 个会话关联', '自动汇总的 s-run + 手动文件夹 w-idle 里的 s-idle 都算');
+  counts[0].props.onClick();
+  settings = app.paint('settings.section:');
+  const sessions = app.find(settings, node => String(node?.className || '').split(' ').includes('yxsl-session'));
+  assert.equal(sessions.length, 2);
+  const rowFor = title => sessions.find(node => JSON.stringify(node).includes(title));
+  const idle = rowFor('闲着的会话');
+  assert.ok(idle, '手动文件夹里的会话按有效标签列出来');
+  assert.ok(JSON.stringify(idle).includes('跟文件夹'), '标了「跟文件夹」');
+  assert.equal(app.find(idle, node => String(node?.className || '').includes('yxsl-unlink')).length, 0, '跟着文件夹来的不给取消关联');
+  const run = rowFor('在跑的会话');
+  assert.ok(run, '自己带标签的会话');
+  assert.equal(app.find(run, node => String(node?.className || '').includes('yxsl-unlink')).length, 1, '自己的标签可以取消关联');
+});
+
 test('会话行上的标签色点：和文件夹行同一个口径——只有颜色标签才着色画点，分组不带颜色（库里残留的 showColor 不算）；最多三个画在标题后面；行尾不再重复画', async () => {
   // 分组只做归类、不带颜色；标签只上色。s-run 自己带「维护」（分组，库里还留着 showColor:true——按分组算，不画）；
   // s-idle 在手动的 w-idle 里（文件夹带「紧急」标签，自己没有）；s-pin 自己带「紧急」标签和一个无色分组；s-hold 没有标签

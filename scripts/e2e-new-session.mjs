@@ -1,7 +1,6 @@
 // 一键端到端「新建会话」：起一个隔离的 DSH 宿主（独立 DSH_HOME + 影子 profile，线上宿主和线上数据都不碰），
 // 用无头浏览器真点「新建会话」，断言：加载阶段不碰别的会话、会话能打开、再点一次是复用、第一条消息能落地、
-// 新会话自动带上「一直跑」（打开「自动跟随」时再带当前页签的标签）、复用没标签的空白会话时第一次发消息补打。
-// 两个场景、两个客户端：甲（默认）跑完留一个「自动打标后被手动取消」的空白会话；乙（打开自动跟随）启动时复用的就是它。
+// 新会话默认带默认标签「一直跑」（库里还在时）+ 当前停留的分组（1.7.6 之后的分组/标签分家 + 跟随分组语义）。
 // 与 e2e.mjs 的区别：那个影子宿主共用线上 workspace.json，所以不建会话；这里把侧栏要的只读数据拷进隔离 home，
 // 会话日志、标签库都写在隔离 home 里，测完整个目录删掉。
 //
@@ -16,7 +15,7 @@
 //   - 不拷 schedule.json，影子宿主不会跑定时任务；MCP 与 dsh-credits 照 e2e.mjs 的做法去掉。
 //   - 断言读隔离 home 里的标签库（SQLite），不数浏览器请求：新会话的默认标签 2026-12-11 起由宿主事件打，
 //     浏览器里看不到；只有「老的空白会话第一次被用」那条补打仍从浏览器发出。
-//   - 标签库是从线上拷的，里面有「一直跑」；线上把这个标签删掉或改名，这里会失败。
+//   - 标签库是从线上拷的：有「一直跑」就按它断言，没有就按「默认视图下不带标签」断言（1.7.6 之后两种都支持）。
 import { spawn, spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
@@ -137,9 +136,14 @@ async function storeState() {
   }
 }
 
-async function scenario(browser, url, baseline, { name, follow }) {
+/**
+ * 新建会话的自动打标（1.7.6 之后的语义）：
+ *  - 默认视图（全部）下新建：只带默认标签「一直跑」（库里还在的话；现在的库没有它 → 不带标签）；
+ *  - 停在某个分组下新建：新会话默认带上这个分组；
+ *  - 别的会话一个都不动；创建 / 复用 / 第一条消息落地照旧要过。
+ */
+async function scenario(browser, url, baseline, { name }) {
   const context = await browser.newContext({ viewport: { width: 1600, height: 1000 } });
-  await context.addInitScript(value => { if (value !== null) localStorage.setItem('youxia-session-labels:follow.v2', value); }, follow);
   const page = await context.newPage();
   const before = (await storeState()).assignments;   // 页面打开之前的分配情况
   const consoleLines = [];
@@ -178,27 +182,26 @@ async function scenario(browser, url, baseline, { name, follow }) {
       .filter(id => !boot.includes(id) && JSON.stringify(before[id] ?? []) !== JSON.stringify(state.assignments[id] ?? []));
     const bootTags = [];
     for (const id of boot) bootTags.push(await tagsOf(id));
-    const reused = follow === '1' && startup.length === 0;   // 第二个场景必须复用上一个场景留下的那个，才测得到「第一次被用」
-    check(follow === '1' ? '乙启动时复用了甲留下的没标签空白会话：第一次发消息就补打「一直跑」，别的会话一个都没动' : '加载阶段只给启动时选中的那个空白会话打上「一直跑」，别的会话一个都没动',
-      boot.length > 0 && bootTags.every(tags => JSON.stringify(tags) === JSON.stringify(['一直跑'])) && othersTouched.length === 0 && (follow !== '1' || reused),
-      `启动选中 ${boot.length} 个（其中客户端新建 ${startup.length} 个），它们的标签 ${JSON.stringify(bootTags)}，别的会话被动了 ${othersTouched.length} 个${othersTouched.length ? '：' + othersTouched.slice(0, 3).join(', ') : ''}`);
-    // 停在第一个标签页签上（全部 / 未打标不算，它们不是单标签筛选）
-    const tag = page.locator('.yxsl-railitem:not([title="全部"]):not([title="未打标"])').first();
-    const tagName = ((await tag.getAttribute('title')) ?? '').trim();
-    await tag.click();
+    const defaultName = '一直跑';
+    const hasDefault = Object.values(tagNames).includes(defaultName);
+    check('加载阶段只动启动时选中的那个空白会话（默认视图下：只带默认标签「一直跑」，库里没有就不带），别的会话一个都没动',
+      boot.length > 0 && bootTags.every(tags => JSON.stringify(tags) === JSON.stringify(hasDefault ? [defaultName] : [])) && othersTouched.length === 0,
+      `启动选中 ${boot.length} 个（其中客户端新建 ${startup.length} 个），它们的标签 ${JSON.stringify(bootTags)}，库里${hasDefault ? '有' : '没有'}「一直跑」，别的会话被动了 ${othersTouched.length} 个${othersTouched.length ? '：' + othersTouched.slice(0, 3).join(', ') : ''}`);
+    // 停在第一个分组页签上（「全部」「无分组」是自动入口，data-key 以 __ 开头，跳过）
+    const keys = await page.$$eval('.yxsl-railitem', els => els.map(el => ({ title: el.getAttribute('title') || '', key: el.getAttribute('data-key') || '' })));
+    const pick = keys.find(item => item.key && !item.key.startsWith('__') && tagNames[item.key] === item.title);
+    if (!pick) throw new Error('左侧栏里没有可点的分组页签');
+    const tagName = pick.title;
+    await page.locator(`.yxsl-railitem[data-key="${pick.key}"]`).click();
     await sleep(1200);
-    const row = page.locator('[data-row-key^="workspace:"]').first();
-    await row.scrollIntoViewIfNeeded();
-    await row.hover();
-    await sleep(600);
-    const create = row.getByRole('button', { name: /新建/ }).first();
-    if (await create.count() === 0) throw new Error('第一个工作区行上没有「新建会话」按钮');
+    // 用侧栏顶部的「新建会话」按钮建（隔离 home 里没有别的带日志会话，按分组筛选后文件夹行会被全藏起来，用文件夹行上的按钮点不到）
+    const create = page.locator('button[aria-label="新建会话"]').first();
+    if (await create.count() === 0) throw new Error('侧栏顶部没有「新建会话」按钮');
     await create.click();
     await sleep(5000);
     const afterOpen = await snap();
     const created = newSessions();
-    check('停在标签页签时点「新建会话」：新会话被选中、输入框可编辑', afterOpen.picked[0]?.text === '新会话' && afterOpen.composer && created.length === 1, `页签「${tagName}」，新建 ${created.length} 个，选中 ${JSON.stringify(afterOpen.picked)}`);
-    await row.hover();
+    check('停在分组页签时点「新建会话」：新会话被选中、输入框可编辑', afterOpen.picked[0]?.text === '新会话' && afterOpen.composer && created.length === 1, `页签「${tagName}」，新建 ${created.length} 个，选中 ${JSON.stringify(afterOpen.picked)}`);
     await create.click();
     await sleep(4000);
     check('再点一次「新建会话」复用同一个空白会话，不再新建', newSessions().length === created.length, `新建数 ${created.length}`);
@@ -211,25 +214,10 @@ async function scenario(browser, url, baseline, { name, follow }) {
     const said = events.filter(e => e.type === 'user/message' && e.data?.source?.kind === 'user').map(e => (e.data.content ?? []).map(c => c.text ?? '').join(''));
     check('第一条消息落地：会话日志里有用户消息和 turn/end', said.some(t => t.includes('只回复:收到')) && events.some(e => e.type === 'turn/end'), `事件 ${events.length} 条，回合结束原因 ${JSON.stringify(events.find(e => e.type === 'turn/end')?.data?.reason?.kind ?? null)}`);
     const tagged = await tagsOf(created[0]);
-    const expected = follow === '1' ? [...new Set(['一直跑', tagName])] : ['一直跑'];
-    check(follow === '1' ? `打开过「新会话自动跟随标签」：新会话带「一直跑」和当前页签「${tagName}」` : '新会话自动带上「一直跑」，没有别的标签',
+    const expected = [...new Set([...(hasDefault ? [defaultName] : []), tagName])];
+    check(`停在分组「${tagName}」下新建：新会话默认归进这个分组${hasDefault ? '（以及默认标签）' : ''}`,
       JSON.stringify(tagged) === JSON.stringify(expected), `实际 ${JSON.stringify(tagged)}，期望 ${JSON.stringify(expected)}`);
     check('控制台没有「new session failed」', !consoleLines.some(line => /new session failed/.test(line)), consoleLines.filter(l => /failed/.test(l)).slice(0, 2).join(' | '));
-    if (follow !== '1') {
-      // 给下一场景留一个「没标签的空白会话」：再点一次「新建」会建出新的空白会话（它会被自动打标），然后把标签取消掉
-      await row.hover();
-      await create.click();
-      await sleep(5000);
-      const left = newSessions().filter(id => !created.includes(id));
-      const runTag = Object.entries(tagNames).find(([, label]) => label === '一直跑')?.[0];
-      const tagsBefore = left.length === 1 ? await tagsOf(left[0]) : null;
-      const undone = left.length === 1 ? await page.evaluate(async ({ id, tag }) => (await fetch('./youxia-session-labels/api', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ op: 'assign', id: tag, sessionId: id, enabled: false }) })).status, { id: left[0], tag: runTag }) : 0;
-      const tagsAfter = left.length === 1 ? await tagsOf(left[0]) : null;
-      check('留一个没标签的空白会话给下一场景（先被自动打上「一直跑」，再手动取消）',
-        left.length === 1 && JSON.stringify(tagsBefore) === JSON.stringify(['一直跑']) && undone === 200 && tagsAfter.length === 0,
-        `新空白会话 ${left.length} 个，取消前 ${JSON.stringify(tagsBefore)}，取消标签 HTTP ${undone}，取消后 ${JSON.stringify(tagsAfter)}`);
-    }
     return new Set([...baseline, ...newSessions()]);
   } catch (error) {
     check(`场景 ${name} 跑完`, false, String(error?.message ?? error).slice(0, 300));
@@ -245,8 +233,7 @@ try {
   host = await startHost();
   const { chromium } = createRequire(import.meta.url)(pwDir);
   browser = await chromium.launch({ headless: true, channel: 'msedge' });
-  baseline = await scenario(browser, host.url, baseline, { name: '默认', follow: null });
-  await scenario(browser, host.url, baseline, { name: '手动打开开关', follow: '1' });
+  baseline = await scenario(browser, host.url, baseline, { name: '新建会话' });
 } catch (error) {
   console.log('E2E FAILED:', error?.stack || error);
   failed = 1;
