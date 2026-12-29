@@ -591,8 +591,8 @@ window.__ModuleLoader__.load({
 .yxsl-railicon{font-size:13px;line-height:1;width:16px;text-align:center;overflow:hidden}
 .yxsl-raildot{width:10px;height:10px;border-radius:50%;background:var(--tag,currentColor);box-shadow:inset 0 0 0 1px #0002}
 .yxsl-railflyout{flex:0 0 200px;width:200px;display:none;flex-direction:column;gap:2px;padding:6px 4px 6px 2px;overflow-y:auto;overflow-x:hidden;max-height:100%}
-/* 悬停在全部上时显示所有分组 */
-.yxsl-railitem[data-key="__all"]:hover + .yxsl-railflyout{display:flex}
+/* 悬停在全部上（或悬停飞出层本身）时展开；开合由 React 状态控制，离开整个页签条留宽限再收起 */
+.yxsl-railflyout.is-open{display:flex}
 .yxsl-railflyitem{display:flex;align-items:center;gap:8px;height:24px;padding:0 6px;border:0;border-radius:6px;background:transparent;color:inherit;font:inherit;font-size:12px;white-space:nowrap;text-align:left;width:100%;flex:none;cursor:pointer;box-sizing:border-box}
 .yxsl-railflyitem:hover{background:color-mix(in srgb,currentColor 8%,transparent)}
 .yxsl-railflyitem.is-on{background:color-mix(in srgb,var(--tag,currentColor) 16%,transparent)}
@@ -1108,23 +1108,29 @@ window.__ModuleLoader__.load({
           const [editing, setEditing] = React.useState(null);
           const [draft, setDraft] = React.useState('');
           const [confirming, setConfirming] = React.useState(null);
-          // 光标移出弹层就收起（用户 2026-12-09：「光标移开标签框就可以收起标签选择框了」）。
-          // 弹层是 portal 到宿主的菜单里的，mouseleave 不一定触发，所以直接看指针落点：
-          // 出框超过 24px（防止贴边抖动）就收，留 200ms 宽限。
+          // 光标离开整个菜单卡片才收起（用户 2026-12-09：「光标移开标签框就可以收起标签选择框了」）。
+          // 命中区必须是整张菜单卡片（角色 role=menu 的卡片，含底部 footer 的「新建分组 / 新建标签」），
+          // 不能只算选择器自己的内容框——否则移向底部按钮就会被当成「离开」而把菜单关掉（2026-12-29 修）。
+          // 弹层是 portal 到宿主的菜单里的，mouseleave 不一定触发，所以看指针坐标；
+          // 出卡片 12px 以上才开始计时，留 320ms 宽限，回来就取消；点击外面由宿主菜单自己的 pointerdown 关。
           const boxRef = React.useRef(null);
           React.useEffect(() => {
             let timer = 0;
             const onMove = event => {
               const box = boxRef.current?.getBoundingClientRect();
               if (!box) return;
-              const outside = event.clientX < box.left - 24 || event.clientX > box.right + 24
-                || event.clientY < box.top - 24 || event.clientY > box.bottom + 24;
+              // role=menu 的卡片把滚动内容（viewport）和底部 footer 包在一起
+              const menu = boxRef.current?.closest?.('[role="menu"]')?.getBoundingClientRect();
+              const region = menu || box;
+              const slack = 12;
+              const outside = event.clientX < region.left - slack || event.clientX > region.right + slack
+                || event.clientY < region.top - slack || event.clientY > region.bottom + slack;
               if (!outside) { if (timer) { clearTimeout(timer); timer = 0; } return; }
               if (timer) return;
-              timer = setTimeout(() => { timer = 0; ctx.contextMenus.close(); }, 200);
+              timer = setTimeout(() => { timer = 0; ctx.contextMenus.close(); }, 320);
             };
-            document.addEventListener('pointermove', onMove, true);
-            return () => { if (timer) clearTimeout(timer); document.removeEventListener('pointermove', onMove, true); };
+            document.addEventListener('pointermove', onMove, { capture: true, passive: true });
+            return () => { if (timer) clearTimeout(timer); document.removeEventListener('pointermove', onMove, { capture: true }); };
           }, []);
           const saveName = async tag => {
             const name = draft.trim();
@@ -1369,6 +1375,26 @@ window.__ModuleLoader__.load({
                 function TagRail({ live, useSessionStatus, running: runningSet, folderIds, grouped }) {
                   const state = useSource(data), f = useSource(filter), catalog = useSource(sessions);
                   const workspaceOf = catalog.workspaceOf || {};
+                  // 悬停「全部」展开分组飞出层：状态驱动（原来用 :hover + 兄弟选择器，飞出层不是按钮的兄弟，永远匹配不上）。
+                  // 鼠标离开整个页签条后留 240ms 宽限再收起，移回来取消；移进飞出层不算离开（两栏都在同一个 nav 里）。
+                  const [flyoutOpen, setFlyoutOpen] = React.useState(false);
+                  const flyoutTimer = React.useRef(0);
+                  const openFlyout = () => {
+                    if (flyoutTimer.current) { clearTimeout(flyoutTimer.current); flyoutTimer.current = 0; }
+                    setFlyoutOpen(true);
+                  };
+                  const cancelFlyoutClose = () => {
+                    if (flyoutTimer.current) { clearTimeout(flyoutTimer.current); flyoutTimer.current = 0; }
+                  };
+                  const closeFlyoutSoon = () => {
+                    if (flyoutTimer.current) return;
+                    flyoutTimer.current = setTimeout(() => {
+                      flyoutTimer.current = 0;
+                      setFlyoutOpen(false);
+                      hover.set(null);
+                    }, 240);
+                  };
+                  React.useEffect(() => () => { if (flyoutTimer.current) clearTimeout(flyoutTimer.current); }, []);
                   // 统计用有效的那一份：文件夹雪藏 = 里面的会话都雪藏，文件夹手动打的标签 = 里面的会话都带上
                   const snoozes = withFolderSnoozes(state.snoozes, state.folders, workspaceOf);
                   const statuses = typeof useSessionStatus === 'function' ? useSessionStatus(value => value) : null;
@@ -1469,7 +1495,10 @@ window.__ModuleLoader__.load({
                     key: 'r:' + entry.key, type: 'button', title: entry.name, 'aria-label': accessibleName(entry), 'aria-pressed': entry.active,
                     className: 'yxsl-railitem' + (entry.active ? ' is-on' : ''), style: { '--tag': entry.tint },
                     'data-key': entry.key,
-                    onMouseEnter: entry.key === '__all' ? () => hover.set(previewOf(entry.key)) : undefined,
+                    'aria-expanded': entry.key === '__all' ? flyoutOpen : undefined,
+                    onMouseEnter: entry.key === '__all' ? () => { openFlyout(); hover.set(previewOf(entry.key)); }
+                      : () => { if (flyoutOpen) closeFlyoutSoon(); },
+                    onFocus: entry.key === '__all' ? openFlyout : undefined,
                     onClick: () => { commit(entry); },
                   }, glyph(entry), entry.status ? null : activity(entry)));
                   // 悬停在全部上时显示所有分组（状态分组 + 所有标签）
@@ -1481,14 +1510,18 @@ window.__ModuleLoader__.load({
                   const flyRows = allGroups.map(entry => h('button', {
                     key: 'f:' + entry.key, type: 'button', 'aria-label': accessibleName(entry), 'aria-pressed': entry.active,
                     className: 'yxsl-railflyitem' + (entry.active ? ' is-on' : ''), style: { '--tag': entry.tint },
-                    onMouseEnter: () => hover.set(previewOf(entry.key)),
-                    onClick: () => { hover.set(null); commit(entry); },
+                    onMouseEnter: () => { openFlyout(); hover.set(previewOf(entry.key)); },
+                    onClick: () => { setFlyoutOpen(false); hover.set(null); commit(entry); },
                   },
                   h('span', { className: 'yxsl-railflyname' }, entry.name),
                   h('span', { className: 'yxsl-railcount', title: entry.status === 'empty' ? '没有可见会话的文件夹数' : entry.key === '__untagged' ? '未打标会话数' : '未归档、有标题的会话数' }, String(counts.get(entry.key)?.total || 0))));
-                  return h('nav', { className: 'yxsl yxsl-rail', 'aria-label': '标签页签', onMouseLeave: () => hover.set(null) },
+                  return h('nav', { className: 'yxsl yxsl-rail', 'aria-label': '标签页签',
+                    onMouseEnter: cancelFlyoutClose,
+                    onMouseLeave: () => { closeFlyoutSoon(); },
+                    onKeyDown: event => { if (event.key === 'Escape') { cancelFlyoutClose(); setFlyoutOpen(false); hover.set(null); } } },
                     h('div', { className: 'yxsl-railscroll' }, ...railRows),
-                    h('div', { className: 'yxsl-railflyout', role: 'group', 'aria-label': '标签' }, ...flyRows));
+                    h('div', { className: 'yxsl-railflyout' + (flyoutOpen ? ' is-open' : ''), role: 'group', 'aria-label': '标签',
+                      onMouseEnter: openFlyout }, ...flyRows));
                 }
                 // 页签条自己出错时只吞掉自己，绝不连累原生会话列表。
                 class RailBoundary extends React.Component {
