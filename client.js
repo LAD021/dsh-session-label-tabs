@@ -640,7 +640,7 @@ window.__ModuleLoader__.load({
         const data = source(EMPTY), sessions = source({ ready: false, items: [], archived: [] });
         // 官方侧栏条目上的视图存储（排序方式 / 手动顺序账本），由适配循环捕获。
         const viewStore = source(null);
-        const ui = source({ loading: true, error: '', pending: false, modal: null, menuHost: null, adapter: false, expanded: [] });
+        const ui = source({ loading: true, error: '', pending: false, modal: null, expanded: [] });
         const filter = source({ ids: [], mode: 'any', untagged: false });
         // 悬停时临时套用的筛选：只影响渲染，不写 sessionStorage、不算用户的选择。
         const hover = source(null);
@@ -920,36 +920,6 @@ window.__ModuleLoader__.load({
           h('div', { className: 'yxsl-row', style: { justifyContent: 'flex-end' } },
             h('button', { type: 'button', className: 'yxsl-btn', disabled: status.pending, onClick: onDone }, '取消'),
             h('button', { type: 'submit', className: 'yxsl-btn', disabled: status.pending || !name.trim() }, status.pending ? '保存中…' : tag ? '保存' : (sessionId || workspaceId !== undefined) ? '创建并打标' : '创建')));
-        }
-        function FilterPanel() {
-          const state = useSource(data), f = useSource(filter), status = useSource(ui);
-          const role = 'menuitemcheckbox';
-          function item(label, checked, action, tag) {
-            return h('button', { key: tag?.id || label, type: 'button', role, 'aria-checked': checked,
-              className: 'yxsl-filteritem', disabled: !status.adapter, onClick: event => {
-                event.stopPropagation();
-                action();
-                // The menu list is portaled, so its own outside-pointer handler is the native close.
-                document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerId: 1, pointerType: 'mouse' }));
-              } },
-            h('span', { className: 'yxsl-filtericon' }, tag ? h(TagListIcon, { tag }) : null),
-            h('span', { className: 'yxsl-grow' }, label),
-            h('span', { className: 'yxsl-filtercheck' }, checked ? '✓' : ''));
-          }
-          return h('div', { className: 'yxsl yxsl-filter', onKeyDown: event => { if (event.key !== 'Escape') event.stopPropagation(); } },
-            h('div', { className: 'yxsl-filterlabel' }, '按标签筛选'),
-            !status.adapter && h('p', { className: 'yxsl-error' }, '当前侧栏版本无法安全筛选；未隐藏任何会话。'),
-            h('div', { className: 'yxsl-filterlist' },
-              item('全部标签', !f.ids.length && !f.untagged && !f.nogroup && !statusOf(f), () => setFilter({ ids: [], mode: f.mode, untagged: false, nogroup: false })),
-              item('未打标签', f.untagged, () => setFilter({ ids: [], mode: f.mode, untagged: !f.untagged, nogroup: false })),
-              item('无分组', f.nogroup === true, () => setFilter({ ids: [], mode: f.mode, untagged: false, nogroup: !f.nogroup })),
-              // 选标签就离开状态视图（两者互斥）
-              ...state.tags.map(tag => item(tag.name, f.ids.includes(tag.id), () => setFilter({ ...f, untagged: false, nogroup: false, status: null,
-                ids: f.ids.includes(tag.id) ? f.ids.filter(id => id !== tag.id) : [...f.ids, tag.id] }), tag))),
-            f.ids.length > 1 && h('label', { className: 'yxsl-row yxsl-muted', style: { marginTop: 8 } }, '多标签匹配',
-              h('select', { value: f.mode, onChange: event => setFilter({ ...f, mode: event.target.value }) },
-                h('option', { value: 'any' }, '任意一个'), h('option', { value: 'all' }, '同时包含'))),
-            !state.tags.length && h('p', { className: 'yxsl-filterhint' }, '尚无标签。右键会话，在标签中新建。'));
         }
         function openSession(sessionId, close) {
           const workspace = ctx.uiWorkspace || ctx.get?.('uiWorkspace');
@@ -1285,8 +1255,8 @@ window.__ModuleLoader__.load({
         }
         function Overlay() {
           const status = useSource(ui);
-          return h(React.Fragment, {}, status.modal && createPortal(h(Modal, { key: status.modal.kind + (status.modal.tag?.id || ''), modal: status.modal }), document.body),
-            status.menuHost?.isConnected && createPortal(h(FilterPanel), status.menuHost));
+          // 视图选项里不再挂「按标签筛选」那一块（用户 2026-12-29）：筛选都在左侧页签条上，这里只留新建 / 编辑 / 删除的对话框。
+          return h(React.Fragment, {}, status.modal && createPortal(h(Modal, { key: status.modal.kind + (status.modal.tag?.id || ''), modal: status.modal }), document.body));
         }
         function put(name, component, extra = {}) {
           ctx.slots.inject(name, () => ctx.slots.register({ name, id: NS, order: 10000, ...extra }, component));
@@ -1930,7 +1900,6 @@ window.__ModuleLoader__.load({
                   }, [props.actions, active, folderOn, grouped]);
                   const searchSessions = React.useCallback(async (...args) =>
                     filterSearch(await props.searchSessions(...args), state, active, catalog.workspaceOf, { running, pending }), [props.searchSessions, state, active, catalog.workspaceOf, running, pending]);
-                  React.useEffect(() => { updateUI({ adapter: typeof props.useSessions === 'function' }); }, [props.useSessions]);
                   const tree = h(Original, { ...props, actions, searchSessions,
                     ...(typeof props.useSessions === 'function' ? { useSessions: useFilteredSessions } : {}),
                     ...(typeof props.useWorkspaces === 'function' ? { useWorkspaces: useRankedWorkspaces } : {}) });
@@ -1954,7 +1923,6 @@ window.__ModuleLoader__.load({
             unsubscribe();
             for (const [entry, pair] of saved) if (entry.component === pair.Browser) entry.component = pair.Original;
             bump();
-            updateUI({ adapter: false });
           };
         });
 
@@ -2081,19 +2049,6 @@ window.__ModuleLoader__.load({
               folderTouched.set(row, title);
             }
             for (const row of folderTouched.keys()) if (!row.isConnected) folderTouched.delete(row);
-            // No public view-options slot in 0.2.2-rc.1. Identify only the native
-            // archived-filter menu by its complete three-option semantic signature.
-            // No CSS hashes, translated heading guesses, or React fiber traversal.
-            const labels = [
-              ['隐藏已归档', '全部对话（显示已归档）', '仅显示已归档'],
-              ['Hide archived', 'All conversations (show archived)', 'Archived only']
-            ];
-            let menuHost = null;
-            for (const menu of document.querySelectorAll('[role="menu"]')) {
-              const text = menu.textContent.replace(/\s/g, '');
-              if (labels.some(group => group.every(label => text.includes(label.replace(/\s/g, ''))))) { menuHost = menu; break; }
-            }
-            if (ui.getSnapshot().menuHost !== menuHost) updateUI({ menuHost });
           }
           function schedule() { if (!queued) { queued = true; queueMicrotask(scan); } }
           const observer = new MutationObserver(schedule);

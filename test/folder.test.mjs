@@ -1060,6 +1060,15 @@ test('要我把关做成真实分组（在标签库里，带 🎯）：左侧和
   assert.ok(emojiOf('维护').includes('🔧'), '维护在预览里带 emoji');
 });
 
+test('视图选项菜单里不再挂「按标签筛选」面板：overlay 只负责对话框', async () => {
+  const app = await boot();
+  app.draw();
+  assert.equal(JSON.stringify(app.paint('shell.overlay:')), '[null]', '没有对话框时 overlay 什么都不画');
+  const source = await readFile(join(root, 'client.js'), 'utf8');
+  assert.equal(source.includes('menuHost'), false, '不再找视图选项菜单');
+  assert.equal(source.includes('function FilterPanel'), false, 'FilterPanel 已删除');
+});
+
 test('分组自带的 emoji 保持本色（⚡ 是黄的，不再被 grayscale 成灰）：侧栏页签和右键弹层都一样', async () => {
   const tags = [
     { id: 't-maint', name: '维护', color: '#6E6E73', icon: '🔧', showInSidebar: true, showColor: false },
