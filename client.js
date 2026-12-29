@@ -28,8 +28,8 @@ window.__ModuleLoader__.load({
     function tagsOf(state, id, workspaceId) {
       return sessionTagIds({ tags: state.tags, folders: state.folders, assignments: state.assignments, overrides: state.overrides, sessionId: id, workspaceId });
     }
-    // 进度条统计范围：pinned / active（默认）/ all，见 lib/rank.js 的 PROGRESS_SCOPES。
-    const progressOf = state => PROGRESS_SCOPES.includes(state?.progress) ? state.progress : 'active';
+    // 进度条统计范围：pinned（默认）/ active / all，见 lib/rank.js 的 PROGRESS_SCOPES / DEFAULT_PROGRESS。
+    const progressOf = state => PROGRESS_SCOPES.includes(state?.progress) ? state.progress : DEFAULT_PROGRESS;
     // 宿主半边支持文件夹标签 / 雪藏 / 置顶：快照里带 folders 这一块才算（旧宿主不带）。
     const foldersSupported = state => !!state && typeof state.folders === 'object' && state.folders !== null;
     function matches(state, id, filter, workspaceId) {
@@ -155,8 +155,9 @@ window.__ModuleLoader__.load({
     function sessionOverridden(overrides, sessionId) {
       return overrides?.[sessionId] === true;
     }
-    /** 进度条统计范围：置顶会话 / 未雪藏会话（默认）/ 全部会话。 */
+    /** 进度条统计范围：置顶会话（默认）/ 未雪藏会话 / 全部会话。 */
     const PROGRESS_SCOPES = ['pinned', 'active', 'all'];
+    const DEFAULT_PROGRESS = 'pinned';
 
     /** 还没到期的雪藏：会话 id → 解锁毫秒时间戳。 */
     function activeSnoozes(snoozes, now = Date.now()) {

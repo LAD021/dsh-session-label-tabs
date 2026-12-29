@@ -306,7 +306,8 @@ async function tagScenario(browser, url) {
         centered: Math.abs((strip.left + strip.right - icon.left - icon.right) / 2) < 0.5, belowIcon: strip.top >= icon.bottom,
         ratio: parseFloat(bar.firstElementChild.style.width), summary: bar.title };
     });
-    check('标签栏加宽到 34px，图标居中，进度条可见范围加大', geometry.rail === 34 && geometry.button === 30 && geometry.width === 20 && geometry.height === 3 && geometry.centered && geometry.belowIcon && geometry.ratio >= 0 && geometry.ratio <= 100 && geometry.summary.startsWith('正在运行'), JSON.stringify(geometry));
+    // 进度条统计范围可能是 pinned（默认）：这个夹具分组里没有置顶会话时 summary 是「暂无会话」，只要比例在 0–100 内即可。
+    check('标签栏加宽到 34px，图标居中，进度条可见范围加大', geometry.rail === 34 && geometry.button === 30 && geometry.width === 20 && geometry.height === 3 && geometry.centered && geometry.belowIcon && geometry.ratio >= 0 && geometry.ratio <= 100 && (geometry.summary.startsWith('正在运行') || geometry.summary === '暂无会话'), JSON.stringify(geometry));
     // No real turns or approvals are started: exercise the CSS in the actual rail
     // with a local SVG fixture. The adapter test covers status-driven mounting.
     const glyph = tag.locator('.yxsl-railglyph');
@@ -552,10 +553,12 @@ async function scenario(browser, url) {
   await sleep(7000);
   s = await snap();
   check('被雪藏的沉到普通段之后，并按解锁时间先后排', !diff(s), diff(s) || `A=${titleOf(s.state, A)}（先解锁）B=${titleOf(s.state, B)}`);
-  // 被雪藏的会话照常显示，但不进进度条分母：title 里会写明「已雪藏 N 条不计入」。
+  // 进度条按当前统计范围（progress）写说明：pinned = 只算置顶会话；active = 已雪藏 N 条不计入；all = 含雪藏。
   const bar = await page.locator('.yxsl-railitem[title="全部"] .yxsl-activity').getAttribute('title').catch(() => '');
   const heldCount = Object.values(s.state.snoozes || {}).filter(until => until > Date.now()).length;
-  check('被雪藏的会话不计入进度条统计', !!bar && bar.includes('已雪藏 ' + heldCount + ' 条不计入'), bar || '没找到');
+  const scope = s.state.progress || 'pinned';
+  const suffix = scope === 'all' ? '，含雪藏' : scope === 'pinned' ? '，只算置顶会话' : (heldCount ? '，已雪藏 ' + heldCount + ' 条不计入' : '');
+  check('进度条统计范围「' + scope + '」的说明对', !!bar && (!suffix || bar.includes(suffix)) && (scope !== 'active' || !bar.includes('只算置顶会话')), bar || '没找到');
   const labelA = await label(A);
   check('雪藏期间行上写了解封时间（带锁图标）', !!labelA && labelA.includes(hhmm(untilA)) && labelA.includes('解锁') && (await page.$(`[data-yxsl-snooze="${A}"] svg`)) !== null, labelA || '没找到');
   const pillTitle = await page.$eval(`[data-yxsl-snooze="${A}"]`, el => el.getAttribute('title')).catch(() => '');

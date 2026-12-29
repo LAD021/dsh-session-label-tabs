@@ -24,7 +24,7 @@ const CATALOG = {
   ],
 };
 const PAYLOAD = {
-  revision: 3, appearance: 'tint',
+  revision: 3, appearance: 'tint', progress: 'active',
   tags: [{ id: 't-maint', name: '维护', color: '#60A5FA', icon: '🔧', showInSidebar: true, showColor: false }],
   assignments: { 's-run': ['t-maint'] },
   snoozes: { 's-hold': FOREVER },

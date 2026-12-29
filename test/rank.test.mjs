@@ -4,7 +4,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { rankSessions, rankPinned, runningIds, RUNNING_GRACE_MS, activeSnoozes, nextUnlock, unlockLabel, FOREVER, countable, sessionBand, rankFolders,
   folderState, folderHeldUntil, folderManualTags, withFolderSnoozes, effectiveSnoozes, folderTagIds, sessionTagIds,
-  isWaiting, tagKind, isGroupTag, showInSidebar, showColor, isGroupId, hasGroupTag, sessionOverridden, applyTagAssignment } from '../lib/rank.js';
+  isWaiting, tagKind, isGroupTag, showInSidebar, showColor, isGroupId, hasGroupTag, sessionOverridden, applyTagAssignment,
+  PROGRESS_SCOPES, DEFAULT_PROGRESS } from '../lib/rank.js';
 
 const item = (sessionId, updatedAt, blank = false) => ({ sessionId, updatedAt, blank });
 const NOW = 1_000_000;
@@ -239,6 +240,8 @@ test('标签类别规则只有一份：tagKind / isGroupTag / showColor / isGrou
   assert.equal(hasGroupTag([group, label], ['l']), false);
   assert.equal(sessionOverridden({ a: true }, 'a'), true);
   assert.equal(sessionOverridden(undefined, 'a'), false);
+  assert.deepEqual(PROGRESS_SCOPES, ['pinned', 'active', 'all']);
+  assert.equal(DEFAULT_PROGRESS, 'pinned', '进度条默认只统计置顶会话');
 });
 
 test('applyTagAssignment：打 / 去分组置会话级覆盖；颜色标签不动覆盖；不改原对象；不产生空 overrides', () => {

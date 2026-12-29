@@ -2,6 +2,14 @@
 
 文件平铺、按版本倒序；每版写「改了什么 + 为什么」。版本号用 git tag 标记。
 
+## 1.7.13 — 2026-12-30（进度条默认改成只统计置顶会话）
+
+用户 2026-12-30：「现在帮我默认全部改成只含置顶，就是现在配置给我配置成只含置顶。然后三个配置你都要自己都测一遍，是否显示正常」。
+
+- **进度条默认改成 `pinned`（只统计置顶会话）**：`lib/rank.js` 新增 `DEFAULT_PROGRESS = 'pinned'`；`lib/store.js` 的 `emptyState()` 与旧库迁移都用它；`client.js` 的 `progressOf` 兜底同改。线上库（`progress: pinned`）已按此设置。
+- **测试/端到端对齐默认值**：`test/store.test.mjs` 断言默认 pinned；`test/folder.test.mjs` 夹具显式给 `progress: 'active'` 保留原断言；`scripts/e2e.mjs` 的进度条说明检查改成分档判断（pinned / active / all），标签栏几何检查接受「暂无会话」。
+- **三档逐档实测**（影子宿主 + 真实库 + 无头 Edge）：pinned / active / all 的页签 aria-label、比例条宽度、悬停「全部」飞出层数量都与按 `lib/rank.js` 独立算出的期望值一致（pinned 全部 4 条：一线研究 3 + 要我把关 1；active 19 条；all 28 条）；每档截图核对；收尾恢复为 pinned。单测 132/132；e2e 文件夹优先 49/49、tag-view 16/16、新建会话 6/6。
+
 ## 1.7.12 — 2026-12-30（规则收成一份 + 进度条统计范围三档可设）
 
 用户 2026-12-30：「现在的规则是不是不够简洁？是不是有很多补丁，你要把它们改得一致」；「进度条可以设置，三个档次：只统计置顶会话 / 只统计未雪藏会话 / 全部会话」。
@@ -10,7 +18,7 @@
   - `lib/store.js`、`lib/cli.js` 不再各自定义 `isGroupTag`；`client.js` 删掉顶部重复的 `isWaiting` / `tagKind` / `showColor` / `showInSidebar` / `hasGroupTag` / `folderManual` / `overridden` / `tagIsGroup`，全部用内联的 rank 这一份。
   - `sessionTagIds` 简化成一条规则：「分组来源（会话覆盖 → 文件夹手动的 → 自己的）+ 自己的颜色标签」；`applyTagAssignment` 让宿主 `assign` 和客户端乐观叠加共用同一段（改分组就置 `overrides`，颜色标签不动）。
 - **进度条统计范围三档**：
-  - 标签库加 `progress`（默认 `active`）；新 op `{op:"progress", value:"pinned"|"active"|"all"}`；`labels.config.json` 可写 `progress`；打开旧库自动补默认。
+  - 标签库加 `progress`（默认 `pinned` = 只统计置顶会话）；新 op `{op:"progress", value:"pinned"|"active"|"all"}`；`labels.config.json` 可写 `progress`；打开旧库自动补默认。
   - 设置页加「进度条统计范围」下拉：只统计置顶会话 / 只统计未雪藏会话 / 全部会话。
   - 左侧页签计数按档位算：`pinned` 只在置顶会话里算（百分比 = 置顶里在跑 / 置顶总数）；`active` 不算雪藏（原行为）；`all` 连雪藏一起算。页签提示和飞出层的数量用同一份 counts（`，只算置顶会话` / `，已雪藏 n 条不计入` / `，含雪藏`）。
 - 测试：132 条（+5：类别规则 / applyTagAssignment 两条、store progress op、config progress、设置页下拉与三档统计）；`npm test` 全过；e2e 三套重跑全过；README / API 表同步。
