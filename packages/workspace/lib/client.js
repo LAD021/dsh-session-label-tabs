@@ -208,7 +208,7 @@ var import_dsh_client_store3 = require("@deepseek-ai/dsh-client-store");
 // src/client/stores.ts
 var import_dsh_client_store2 = require("@deepseek-ai/dsh-client-store");
 
-// C:/Users/xhh52/.dsh/profiles/desktop/node_modules/@deepseek-ai/dsh-util-values/lib/index.js
+// C:/Users/example/.dsh/profiles/desktop/node_modules/@deepseek-ai/dsh-util-values/lib/index.js
 var SIMPLE_ESCAPES = {
   '"': '"',
   "\\": "\\",
@@ -830,7 +830,7 @@ function assertNever(value, context) {
   throw new Error(`unreachable variant${context ? ` in ${context}` : ""}: ${rendered}`);
 }
 
-// C:/Users/xhh52/.dsh/profiles/desktop/node_modules/@deepseek-ai/dsh-util-workspace-path/lib/index.js
+// C:/Users/example/.dsh/profiles/desktop/node_modules/@deepseek-ai/dsh-util-workspace-path/lib/index.js
 function isWindowsStylePath(value) {
   return /^[A-Za-z]:[/\\]/.test(value) || value.startsWith("\\\\");
 }
@@ -1755,7 +1755,7 @@ function WorkspaceDialogs({ request, workspaces, renameWorkspace, deleteWorkspac
 // src/client/rows/WorkspaceBrowser.tsx
 var import_dsh_client_ui_primitives4 = require("@deepseek-ai/dsh-client-ui-primitives");
 
-// C:/Users/xhh52/.dsh/profiles/desktop/node_modules/@deepseek-ai/dsh-api-workspace-controller/lib/types/default-workspace.js
+// C:/Users/example/.dsh/profiles/desktop/node_modules/@deepseek-ai/dsh-api-workspace-controller/lib/types/default-workspace.js
 var DEFAULT_WORKSPACE_DIRECTORY = "default-workspace";
 function workspaceDisplayTitle(title, localizedDefault) {
   return title === DEFAULT_WORKSPACE_DIRECTORY ? localizedDefault : title;

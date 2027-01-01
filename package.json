@@ -18,6 +18,7 @@
     "icon.png",
     "cordis.patch.yml",
     "README.md",
+    "RELEASE.md",
     "LICENSE",
     "test",
     "labels.config.default.json",
@@ -27,13 +28,14 @@
     "docs",
     "palette.md"
   ],
+  "author": "LAD021 (fork of youxia / fujingzhai)",
   "repository": {
     "type": "git",
-    "url": "git+https://git.nju.edu.cn/ladall/dsh-session-label-tabs.git"
+    "url": "git+https://github.com/LAD021/dsh-session-label-tabs.git"
   },
-  "homepage": "https://git.nju.edu.cn/ladall/dsh-session-label-tabs",
+  "homepage": "https://github.com/LAD021/dsh-session-label-tabs#readme",
   "bugs": {
-    "url": "https://git.nju.edu.cn/KeilerB/dsh-session-label-tabs/issues"
+    "url": "https://github.com/LAD021/dsh-session-label-tabs/issues"
   },
   "dsh": {
     "bundle": {

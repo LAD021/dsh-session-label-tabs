@@ -18,7 +18,7 @@ const result = await build({
   jsxDev: false,
   alias: { clsx: resolve(here, 'shims/clsx.cjs') },
   // 依赖直接借用桌面 profile 已安装的那份（版本与宿主一致）。
-  nodePaths: ['C:/Users/xhh52/.dsh/profiles/desktop/node_modules'],
+  nodePaths: ['C:/Users/example/.dsh/profiles/desktop/node_modules'],
   // 只把宿主提供的那几个模块留成 require，其余（util-*、default-workspace 等）一律打进包里。
   external: ['react', 'react/jsx-runtime', '@deepseek-ai/cordis', '@deepseek-ai/dsh-client-store', '@deepseek-ai/dsh-client-ui-primitives'],
   logLevel: 'info',

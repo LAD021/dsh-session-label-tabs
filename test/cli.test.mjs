@@ -88,14 +88,14 @@ test('find 的输出：所在文件夹手动维护标签时，标签按文件夹
 // ── 文件夹（工作区）：认文件夹、每个文件夹一行、find 里带文件夹摊下来的雪藏（v1.4.0）──────────
 const WS1 = 'ws-11111111-1111-4111-8111-111111111111', WS2 = 'ws-22222222-2222-4222-8222-222222222222';
 const SESSIONS = {
-  workspaces: { [WS1]: { title: '标签插件dsh', path: 'E:\\WORK2027-longterm\\标签插件dsh' }, [WS2]: { title: 'smallcpu', path: 'E:\\lab\\smallcpu' } },
+  workspaces: { [WS1]: { title: 'dsh-plugin', path: 'E:\\work\\dsh-plugin' }, [WS2]: { title: 'smallcpu', path: 'E:\\lab\\smallcpu' } },
   workspaceOf: { a: WS1, b: WS1, c: WS2 },
   items: [{ sessionId: 'a' }, { sessionId: 'b' }, { sessionId: 'c' }],
 };
 
 test('认文件夹：先认完整 id，再认名字（不分大小写），最后认路径（整条相等或尾巴相等）；认不到、有歧义都照实说', () => {
   assert.equal(findWorkspace(SESSIONS, WS1).workspaceId, WS1);
-  assert.equal(findWorkspace(SESSIONS, '标签插件dsh').workspaceId, WS1);
+  assert.equal(findWorkspace(SESSIONS, 'dsh-plugin').workspaceId, WS1);
   assert.equal(findWorkspace(SESSIONS, WS2).workspaceId, WS2);
   assert.equal(findWorkspace(SESSIONS, 'SMALLCPU').workspaceId, WS2);
   assert.equal(findWorkspace(SESSIONS, 'e:/lab/smallcpu/').workspaceId, WS2);
@@ -117,13 +117,13 @@ test('folders 的输出：每个文件夹一行，写有效标签（手动 / 自
   };
   const rows = folderRows(state, SESSIONS, now);
   assert.deepEqual(rows.map(row => [row.title, row.tags, row.manual, row.pinned, row.total]), [
-    ['标签插件dsh', ['维护'], true, false, 2],
+    ['dsh-plugin', ['维护'], true, false, 2],
     ['smallcpu', [], false, true, 1],
   ]);
   assert.equal(rows[1].snoozedUntil, now + 3600000);
   assert.deepEqual(folderRows({ ...state, folders: {} }, SESSIONS, now)[0].tags, ['维护', '论文'], '自动汇总 = 里面会话标签的并集');
   const text = formatFolderRows(rows);
-  assert.equal(text[0], '标签插件dsh · 标签：维护（手动） · 2 个会话');
+  assert.equal(text[0], 'dsh-plugin · 标签：维护（手动） · 2 个会话');
   assert.equal(text[1], 'smallcpu · 没有标签 · 雪藏到 ' + (now + 3600000) + ' · 已置顶 · 1 个会话');
 });
 

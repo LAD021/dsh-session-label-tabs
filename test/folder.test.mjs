@@ -501,13 +501,13 @@ test('定时任务目录 → 哪些会话、哪些文件夹有定时：只算生
   assert.equal(json(flat(app.module.scheduleOf([
     { status: 'active', target: { kind: 'session', sessionId: 's-a' } },
     { status: 'active', target: { kind: 'session', sessionId: 's-a' } },                                   // 同一个会话两条任务，图标只有一个
-    { status: 'active', target: { kind: 'new_once', sessionId: 's-reserved', create: { cwd: 'E:\\work\\Badminton\\' } } },
-    { status: 'active', target: { kind: 'new', create: { cwd: 'e:/WORK/badminton' } } },                   // 和上一条是同一个目录
+    { status: 'active', target: { kind: 'new_once', sessionId: 's-reserved', create: { cwd: 'E:\\work\\Hobby\\' } } },
+    { status: 'active', target: { kind: 'new', create: { cwd: 'e:/WORK/hobby' } } },                   // 和上一条是同一个目录
     { status: 'active', target: { kind: 'new', create: {} } },                                               // 没写目录：不知道算在谁头上
     { status: 'active', target: { kind: 'session' } },                                                       // 没有会话号
     { status: 'paused', target: { kind: 'session', sessionId: 's-p' } },
     { status: 'ended', target: { kind: 'session', sessionId: 's-e' } },
-  ]))), json({ sessions: ['s-a'], folders: ['e:/work/badminton'] }));
+  ]))), json({ sessions: ['s-a'], folders: ['e:/work/hobby'] }));
 });
 
 // ── v1.4.0：文件夹有自己的标签、置顶、雪藏（用户 2026-12-17：「把会话和文件夹用同样的逻辑来管理」）──────────

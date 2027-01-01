@@ -2,7 +2,17 @@
 
 DSH 会话标签**页签**：左侧一列页签条 + 右键弹层，把会话按「分组」归类、用「标签」上色。
 
-> Fork 自 [dsh-session-labels](https://github.com/fujingzhai/youxia-dsh-plugins/tree/main/dsh-session-labels)（MIT，作者 youxia）。
+![图标](./icon.png)
+
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](./LICENSE)
+[![Version](https://img.shields.io/badge/version-1.7.15-2F80ED.svg)](./CHANGELOG.md)
+[![DeepSeek Harness](https://img.shields.io/badge/DeepSeek%20Harness-%3E%3D0.2.2--rc.1-0A84FF.svg)](./package.json)
+
+> ## 致敬上游 · Credits
+>
+> 本插件 Fork 自 **[dsh-session-labels](https://github.com/fujingzhai/youxia-dsh-plugins/tree/main/dsh-session-labels)**，出自 [youxia](https://github.com/fujingzhai) 的 [youxia-dsh-plugins](https://github.com/fujingzhai/youxia-dsh-plugins) 合集（MIT）。
+> 左侧页签条、分组与颜色标签的双层模型、右键弹层与智能排序的雏形都来自上游；这里在此基础上加入了文件夹优先与文件夹自身标签/置顶/雪藏、状态飞出层、进度条统计范围、分级滚动日志与 CLI/技能等扩展。
+> 上游版权归 youxia（fujingzhai）所有，本仓库的修改同样以 MIT 发布。没有上游就没有这个插件——如果它对你有用，也请去上游仓库点个 ⭐。
 
 > **当前版本 1.7.15**（2027-01-01）。单测 138/138。
 
@@ -65,8 +75,8 @@ DSH 会话标签**页签**：左侧一列页签条 + 右键弹层，把会话按
 文件夹（工作区）是和会话同等的对象：
 
 ```
-📁 江湖救急                      💬1 ‖ 📌       ← 右键 → 置顶：排在所有文件夹前面
-📁 标签插件dsh ●                 💬3 ◌1         ← 文件夹图标和标题按主标签着色，后面是标签色点
+📁 项目甲                      💬1 ‖ 📌       ← 右键 → 置顶：排在所有文件夹前面
+📁 dsh-plugin ●                 💬3 ◌1         ← 文件夹图标和标题按主标签着色，后面是标签色点
 📁 旧项目                        ☾ 💬2          ← 整个文件夹被雪藏（AI 设的）：鼠标停上去看几点解锁
 ```
 
@@ -138,14 +148,20 @@ DSH 会话标签**页签**：左侧一列页签条 + 右键弹层，把会话按
 
 ## 安装
 
-桌面端（当前做法，实测可用）：
+### 方式一：开放插件市场（推荐）
 
-```powershell
-# 1. 把仓库放到 ~/.dsh/plugins 下（软链或 junction 均可）
-cmd /c mklink /J "$HOME\.dsh\plugins\dsh-session-label-tabs" "E:\WORK2027-longterm\标签插件dsh"
+在 [开放插件市场](https://dshopen.org/zh/) 搜索 `dsh-session-label-tabs`，或在 DSH 插件管理器里按名称安装。
+
+### 方式二：从 GitHub 安装
+
+v1.7.15 公开仓库：<https://github.com/LAD021/dsh-session-label-tabs>（固定提交见 [RELEASE.md](./RELEASE.md)）。
+
+```bash
+# 1. 克隆到 DSH 插件目录
+git clone https://github.com/LAD021/dsh-session-label-tabs.git ~/.dsh/plugins/dsh-session-label-tabs
 
 # 2. 在 profile 里登记依赖与 bundle
-#    ~/.dsh/profiles/desktop/package.json
+#    ~/.dsh/profiles/<profile>/package.json
 #      dependencies: "dsh-session-label-tabs": "link:../../plugins/dsh-session-label-tabs"
 #      dsh.profile.bundles: 追加 "dsh-session-label-tabs"
 
@@ -157,9 +173,15 @@ cmd /c mklink /J "$HOME\.dsh\plugins\dsh-session-label-tabs" "E:\WORK2027-longte
 
 技能（让任意 AI 助手会用这套 CLI）：
 
-```powershell
+```bash
 npm run skill:install     # 装到 ~/.agents/skills/dsh-session-labels/SKILL.md
 ```
+
+## 发布与兼容说明
+
+- 版本、固定提交 SHA、已验证宿主版本与安全口径见 [RELEASE.md](./RELEASE.md)，逐版改动见 [CHANGELOG.md](./CHANGELOG.md)。
+- 发布包入口 `index.js` + 客户端构建产物 `client.js` + `cordis.patch.yml` 均随仓库与包一起提供；`package.json` 的 `dsh.bundle.patch` 指向 `./cordis.patch.yml`。
+- 许可证：MIT（上游版权与修改版权分别列在 [LICENSE](./LICENSE)）。
 
 ## 默认配置
 
@@ -370,4 +392,4 @@ npm run skill:install        # 默认装到 ~/.agents/skills/dsh-session-labels/
 
 ## 许可
 
-MIT。上游版权归 youxia；本仓库的修改同样以 MIT 发布。
+MIT。上游 [dsh-session-labels](https://github.com/fujingzhai/youxia-dsh-plugins/tree/main/dsh-session-labels) 版权归 youxia（fujingzhai），本仓库的修改以 MIT 发布；详见 [LICENSE](./LICENSE)。
