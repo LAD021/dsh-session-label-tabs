@@ -290,6 +290,29 @@ test('网页地址落盘：写不了只告警，不抛出', async t => {
   stop();
 });
 
+test('操作日志：用户操作记 [user]、自动操作（auto:true / 新会话默认标签）记 [auto]；轮转文件存在', async t => {
+  const host = await start(); t.after(() => host.stop());
+  const file = join(host.home, 'session-labels', 'labels.log');
+  const tag = (await host.api({ op: 'create', name: '维护', color: '#60A5FA' })).tags.find(item => item.name === '维护');
+  // 用户操作（不带 auto）→ user
+  await host.api({ op: 'assign', id: tag.id, sessionId: A, enabled: true });
+  // 自动操作（客户端自动打标带了 auto:true）→ auto
+  await host.api({ op: 'assign', id: tag.id, sessionId: B, enabled: true, auto: true });
+  // 宿主侧自动操作：新会话默认标签
+  await host.api({ op: 'create', name: '一直跑', color: '#4ADE80' });
+  host.created('session-00000000-0000-4000-8000-000000000009');
+  const lines = readFileSync(file, 'utf8').trimEnd().split('\n');
+  assert.ok(lines.some(line => line.includes('[user]') && line.includes('加上「维护」')), '用户操作记 user 级');
+  assert.ok(lines.some(line => line.includes('[auto]') && line.includes('加上「维护」')), '带 auto:true 记 auto 级');
+  assert.ok(lines.some(line => line.includes('[auto]') && line.includes('一直跑')), '新会话默认标签记 auto 级');
+  // 每行有时间戳 + 等级 + 消息
+  assert.ok(lines.every(line => /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} \[(user|auto)\] /.test(line)), '格式统一');
+  // 失败的请求也记日志（等级随来源）
+  const bad = await host.api({ op: 'folderTags', workspaceId: WS, tagIds: ['nope'], auto: true });
+  assert.match(bad.error, /标签/);
+  assert.ok(readFileSync(file, 'utf8').includes('[auto] 失败：'), '失败也记日志');
+});
+
 test('CLI 经落盘文件找到宿主：find 按标题列出会话', async t => {
   const host = await start(); t.after(() => host.stop());
   assert.ok(await waitFor(join(host.home, 'session-labels', 'web-desktop.json')), '宿主应落盘网页地址');

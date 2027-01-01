@@ -2,6 +2,22 @@
 
 文件平铺、按版本倒序；每版写「改了什么 + 为什么」。版本号用 git tag 标记。
 
+## 1.7.15 — 2027-01-01（自动打标换分组时撤掉旧分组 + 分级滚动日志）
+
+用户 2027-01-01：「那个插件还是有点问题啊。我在小事这一个地方添加的一个新的任务，它又给我归档到上一个标签里面去了。」「这个插件要不要记一个日志啊？记个日志会好一点，滚动日志」「你可以分级，你把用户操作这种东西分一个等级。然后自动操作再分一个等级」。
+
+- **修：新会话换分组时旧分组还在**（事发现场的会话：先在「一线研究」下建过一个空白会话被自动打上 一线研究，之后切到「小事」页签复用/首次使用时只补了 小事、旧的 一线研究 没撤，于是它同时挂在两个分组里 / 看起来又归回了上一个标签）。
+  - `client.js`：`autoTagged` 从 `Set(id)` 改成 `Map(id → wanted 标签签名)`；签名变了（换了分组）允许重新自动打标。新增 `staleAutoGroups(tags, ids, wanted)`：跟随某个分组自动打标时，把会话身上不在 wanted 里的**分组**标签找出来并去掉（颜色标签不动）。`hasDefault` 也把「有残留旧分组」算成待修复。自动打标的 `assign` 带 `auto: true` 交给宿主记日志。
+  - 测试：`autoTagPlan` 签名（Map）用例 + `staleAutoGroups` 用例。
+- **修：视图存储变化不触发重画**（`client.js`）：`bumpView()` 调用时没传新值（`setState(undefined)` 只第一次触发），所以换「分组方式」（比如切到单列表）之后 `curView` 一直是旧的、智能排序不补写 `__flat_session_order__`，官方按智能排序取不到顺序 → 列表空了；改成 `bumpView(v => v + 1)`，并把 `curView?.groupBy` 加进 tidy effect 依赖。
+- **端到端夹具对齐 1.7.11 规则**：tag-view 夹具清空 `folders` / `overrides`（样本会话所在文件夹手动维护标签时，有效标签以文件夹为准，夹具的「会话自己的标签」就不成立）、预置 `folder.migrated`（免得迁移跟测试自己点的「单列表」抢）、先等列表画出来再操作；folder e2e 的色点断言改成「样本会话有效标签里真有颜色标签才要求画点」。
+- **新增：分级滚动操作日志**（`lib/log.js`）
+  - 文件 `~/.dsh/session-labels/labels.log`，每行 `<时间> [user|auto] <中文描述>`；超过 256 KB 轮转成 `.1/.2/.3`（保留 3 份）。
+  - **两级**：`[user]` = 用户操作（界面点击、CLI 脚本）；`[auto]` = 自动操作（客户端自动打标带 `auto:true`；宿主侧 `session/created` 默认标签、用户发言自动解除雪藏、labels.config.json 自动应用）。
+  - `index.js` 的 `handler` 给所有 POST（含失败）记日志（`describeCommand(command, state)` 生成中文描述）；`releaseOnPrompt` / `autoTagSession` / `applyConfig` 记 auto 级。
+  - CLI：`node scripts/labels.mjs log [行数]` 看末尾 n 行。
+- 测试：138 条（+6：log 模块 4 条、host 日志分级 1 条、client `autoTagPlan` 签名 + `staleAutoGroups` 2 条）；`npm test` 全过；e2e 文件夹优先 49/49、tag-view 16/16、新建会话 6/6。
+
 ## 1.7.14 — 2027-01-01（插件管理器图标）
 
 - 新增 `icon.png`（128×128 深蓝实底图标，双叠标签卡片 + 绿色圆点），`package.json` 顶层 `icon` 与 `./icon` 导出均改指 `./icon.png`，替换原先极简的 `icon.svg`；插件管理器中更容易辨认。

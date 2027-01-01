@@ -219,7 +219,12 @@ async function tagScenario(browser, url) {
   const context = await browser.newContext({ viewport: { width: 1400, height: 5000 } });
   const seeded = await seedSelection(context);
   await context.addInitScript(() => localStorage.setItem('youxia-session-labels:tidy', '1'));
+  // 新浏览器存储里没有 folder.migrated 标记：第一次启用文件夹优先会把 groupBy 从单列表改成按工作区，
+  // 测试自己会点「单列表」，别让迁移跟它抢（真实用户早就迁过了）。
+  await context.addInitScript(() => localStorage.setItem('youxia-session-labels:folder.migrated', '1'));
   const page = await context.newPage();
+  page.on('pageerror', error => console.log('PAGE-ERR', String(error).slice(0, 300)));
+  page.on('console', message => { if (message.type() === 'error') console.log('CONSOLE-ERR', message.text().slice(0, 400)); });
   // 1.7.6 起分组（showInSidebar!==false，不带颜色、进左侧栏）和标签（showInSidebar===false，只上色）是两样东西
   const fixture = { id: 'tag-sort-test', name: '排序测试', color: '#4ADE80', icon: '▷', showInSidebar: true, showColor: false };
   const plain = { id: 'tag-group-test', name: '无色分组测试', color: '#F87171', icon: '🔧', showInSidebar: true, showColor: false };
@@ -268,6 +273,10 @@ async function tagScenario(browser, url) {
     }
     data.tags.unshift(plain, hidden, colorTag, fixture);
     data.appearance = 'tint';
+    // 夹具只验「会话自己挂着的标签」：把真实库里的文件夹手动标签 / 会话覆盖清空，
+    // 免得样本会话落在「手动维护标签的文件夹」里、有效标签被文件夹的盖住（1.7.11 起以文件夹为准）。
+    data.folders = {};
+    data.overrides = {};
     // 给一条不参与排序断言的会话造压制 + 原因：只验证悬浮卡片渲染，不动 expected 的行。
     if (expected.length) {
       const spare = data.sessions.items.find(x => !expected.includes(x.sessionId) && !x.blank);
@@ -291,6 +300,8 @@ async function tagScenario(browser, url) {
     await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 60000 });
     const tag = page.locator('.yxsl-railitem[title="排序测试"]');
     await tag.waitFor({ timeout: 45000 });
+    // 页签先出现、会话列表后画：先等列表出来（按工作区分组时是工作区行，单列表时是会话行），否则下面的「切单列表」会扑空。
+    await page.waitForFunction(() => document.querySelectorAll('[data-row-key^="workspace:"], [data-row-key^="session:"]').length > 0, null, { timeout: 60000 });
     if (expected.length < 3) throw new Error('Not enough fixture sessions');
     if (await page.locator('[data-row-key^="workspace:"]').count()) {
       mark('回归：视图选项 → 单列表');
@@ -932,10 +943,11 @@ async function folderScenario(browser, url) {
       const titleOfSession = id => (fresh.sessions.items || []).find(entry => entry.sessionId === id)?.title || id;
       const wrong = dotRows.filter(row => row.dots !== expected(row.key) || row.marked !== (expected(row.key) > 0));
       const withDots = dotRows.filter(row => row.dots > 0);
-      // 标签库里现在只有分组（没有颜色标签）：那就不该有任何一个色点；有颜色标签时要求样本那行画出来
-      const hasLabels = colored.size > 0;
+      // 标签库里没有颜色标签、或样本会话本来就不带颜色标签：那就不要求样本那行画点（否则数据一变就误报）；
+      // 只要样本会话的有效标签里有颜色标签，它就必须画出来。
+      const sampleHasColor = expected(ruleSample.pickSession) > 0;
       check('会话行上的色点：和文件夹行同一个口径——有效标签里的颜色标签（不进左侧栏的）最多三个，画在标题后面；分组不带颜色不画',
-        !wrong.length && (hasLabels ? withDots.some(row => row.key === ruleSample.pickSession) : withDots.length === 0),
+        !wrong.length && (!sampleHasColor || withDots.some(row => row.key === ruleSample.pickSession)),
         `显示着的会话行 ${dotRows.length} 个，带色点的 ${withDots.length} 个（${withDots.map(row => `「${titleOfSession(row.key)}」${row.dots} 个`).join('、')}）；标签库里的颜色标签 ${colored.size} 个；不对的 ${wrong.slice(0, 3).map(row => `「${titleOfSession(row.key)}」画了 ${row.dots} 个，应为 ${expected(row.key)} 个`).join('，') || '无'}`);
       // 截图（DSH_E2E_SHOT）：文件夹正点开着，把它和里面的会话行截下来
       if (process.env.DSH_E2E_SHOT) {

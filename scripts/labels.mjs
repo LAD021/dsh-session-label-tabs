@@ -14,6 +14,7 @@
  *   node scripts/labels.mjs archive|unarchive <sessionId|this>
  *   node scripts/labels.mjs snooze <sessionId|this> [<明天 | 明天 14:00 | +2h | HH:MM | ISO>]
  *   node scripts/labels.mjs unsnooze <sessionId|this>
+ *   node scripts/labels.mjs log [行数]                                   看操作日志末尾（~/.dsh/session-labels/labels.log）
  *
  * 文件夹（工作区）和会话同一套逻辑。文件夹写 id、名字或路径都行（路径尾巴相等即可）：
  *   node scripts/labels.mjs tag|untag --folder <文件夹> <标签名> [标签名...]
@@ -34,6 +35,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { candidateUrls, pickSessions, sessionRows, formatRows, findWorkspace, folderRows, formatFolderRows } from '../lib/cli.js';
 import { folderTagIds } from '../lib/rank.js';
+import { readLogTail } from '../lib/log.js';
 import { parseWhen, nextCutoff, DAY_CUTOFF_HOUR, FOREVER } from '../lib/when.js';
 
 const home = process.env.DSH_HOME || join(homedir(), '.dsh');
@@ -101,7 +103,12 @@ const folderTagsNow = (state, workspaceId) => folderTagIds({ folders: state.fold
 
 async function main() {
   const [cmd, ...rest] = args;
-  if (cmd === 'find') {
+  if (cmd === 'log') {
+    const lines = Number(rest[0]) > 0 ? Math.min(1000, Math.floor(Number(rest[0]))) : 50;
+    const tail = readLogTail(join(home, 'session-labels', 'labels.log'), lines);
+    if (!tail.length) console.log('还没有操作日志（' + join(home, 'session-labels', 'labels.log') + '）');
+    else console.log(tail.join('\n'));
+  } else if (cmd === 'find') {
     const state = await connect();
     const rows = sessionRows(state, pickSessions(state.sessions?.items || [], rest.join(' ')));
     if (json) console.log(JSON.stringify(rows, null, 2));
@@ -229,7 +236,7 @@ async function main() {
     await call('POST', { op: 'remove', id: byName(state, name).id });
     console.log('已删除标签 ' + name);
   } else {
-    console.log('用法：find [关键词] [--json] | list | tag <sessionId|this> <标签名...> | untag <sessionId|this> <标签名...> | follow <sessionId|this> | create <名> [--group] [--color] [--icon] | remove <名> | rename <sessionId|this> <新标题> | archive <sessionId|this> | unarchive <sessionId|this> | snooze <sessionId|this> [明天 | 明天 14:00 | +2h | HH:MM | ISO] [--forever] [--note 原因]（不给时间 = 永久雪藏） | unsnooze <sessionId|this>');
+    console.log('用法：find [关键词] [--json] | list | tag <sessionId|this> <标签名...> | untag <sessionId|this> <标签名...> | follow <sessionId|this> | create <名> [--group] [--color] [--icon] | remove <名> | rename <sessionId|this> <新标题> | archive <sessionId|this> | unarchive <sessionId|this> | snooze <sessionId|this> [明天 | 明天 14:00 | +2h | HH:MM | ISO] [--forever] [--note 原因]（不给时间 = 永久雪藏） | unsnooze <sessionId|this> | log [行数]');
     console.log('文件夹（和会话同一套逻辑，<文件夹> 可写 id、名字或路径）：tag|untag --folder <文件夹> <标签名...> | autotags <文件夹> | snooze --folder <文件夹> [时间] [--note 原因] | unsnooze --folder <文件夹> | pin|unpin --folder <文件夹> | folders [关键词] [--json]');
   }
 }

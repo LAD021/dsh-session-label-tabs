@@ -102,8 +102,24 @@ window.__ModuleLoader__.load({
     }
     // 这一轮真正要去补默认标签的会话 id（字符串数组）：新出现的 + 老空白会话第一次被用到的，
     // 去掉已归档的、本客户端打过又被用户取消的、已经有默认标签的。
-    function autoTagPlan(born, { archived, autoTagged, hasDefault }) {
-      return [...born.fresh, ...born.firstUse].filter(id => !archived.has(id) && !autoTagged.has(id) && !hasDefault(id));
+    // autoTagged 以前只记「这个 id 打过标」；现在记「这个 id 上次自动打的是哪一组标签」（签名），
+    // 换了分组（筛选变了）就允许重新打——不然在小事下新建的会话会一直留着上次在「一线研究」打的标。
+    function autoTagPlan(born, { archived, autoTagged, hasDefault, signature }) {
+      const done = id => typeof autoTagged?.get === 'function'
+        ? autoTagged.get(id) === signature
+        : autoTagged?.has?.(id) === true;
+      return [...born.fresh, ...born.firstUse].filter(id => !archived.has(id) && !done(id) && !hasDefault(id));
+    }
+    // 自动打标时，会话身上当前还带着的、不在目标 wanted 里的「分组」标签。
+    // 用户 2027-01-01：「我在小事这一个地方添加的一个新的任务，它又给我归档到上一个标签里面去了」——
+    // 空白会话先在「一线研究」下建过（自动打了 一线研究），切到「小事」复用后要换成 小事，旧分组得撤掉。
+    function staleAutoGroups(tags, ids, wanted) {
+      if (!wanted.some(tag => tagKind(tag) === 'group')) return [];
+      const want = new Set(wanted.map(tag => tag.id));
+      return (ids || []).filter(id => {
+        const tag = tags.find(item => item.id === id);
+        return !!tag && tagKind(tag) === 'group' && !want.has(id);
+      });
     }
     /* RANK_MODULE_START（由 scripts/build-client.mjs 从 lib/rank.js 生成，不要手改） */
     // 会话排序规则——唯一的一份实现。
@@ -684,7 +700,7 @@ window.__ModuleLoader__.load({
 `;
     return {
       // Exposed pure helpers permit regression tests without a browser or private APIs.
-      matches, sessionMatches, statusOf, filterActive, filterSnapshot, protectOrder, filterSearch, sessionRows, followTarget, newSessions, autoTagPlan, DEFAULT_TAG, autoTags, tagKind, showColor, showInSidebar, rankSessions, rankPinned, runningIds, RUNNING_GRACE_MS, activeSnoozes, nextUnlock, unlockParts, unlockLabel, countable,
+      matches, sessionMatches, statusOf, filterActive, filterSnapshot, protectOrder, filterSearch, sessionRows, followTarget, newSessions, autoTagPlan, DEFAULT_TAG, autoTags, staleAutoGroups, tagKind, showColor, showInSidebar, rankSessions, rankPinned, runningIds, RUNNING_GRACE_MS, activeSnoozes, nextUnlock, unlockParts, unlockLabel, countable,
       sessionBand, rankFolders, folderMarks, foldIconsHtml, scheduleOf, folderPathKey, folderHideRule, folderParents, hiddenFoldersOf,
       folderState, folderHeldUntil, folderManualTags, withFolderSnoozes, effectiveSnoozes, folderTagIds, sessionTagIds, tagsOf, foldersSupported, progressOf,
       inject: ['slots', 'contextMenus', 'uiWorkspace'],
@@ -888,13 +904,13 @@ window.__ModuleLoader__.load({
          * 打标签不再排队等上一个请求：每次点击立刻叠加上去渲染，请求带着本次改动本身。
          * 旧实现里 pending 会把第二次点击直接丢掉，连点几个标签要等前一个往返。
          */
-        async function assign(sessionId, id, enabled) {
+        async function assign(sessionId, id, enabled, auto = false) {
           const key = assignKey(sessionId, id);
           pendingAssigns.set(key, { sessionId, id, enabled });
           data.set(applyOverlay(serverState));
           const serial = ++requestSerial;
           try {
-            const value = await api({ op: 'assign', sessionId, id, enabled });
+            const value = await api({ op: 'assign', sessionId, id, enabled, ...(auto ? { auto: true } : {}) });
             if (!alive) return false;
             if (serial === requestSerial) setData(value);
             else { serverState = value.revision > serverState.revision ? value : serverState; data.set(applyOverlay(serverState)); }
@@ -1700,8 +1716,8 @@ window.__ModuleLoader__.load({
                   const catalog = useSource(sessions);
                   const archived = React.useMemo(() => new Set(catalog.archived || []), [catalog.archived]);
                   // 新会话自动打标：默认标签 + 当前停留的分组（筛选只有这个分组时）。
-                  // known：上一轮见过的 id 和其中还空白的；autoTagged：这个客户端自己打过标的会话，用户手动取消后不再补打。
-                  const known = React.useRef(null), autoTagged = React.useRef(new Set());
+                  // known：上一轮见过的 id 和其中还空白的；autoTagged：会话 id → 上次自动打过的标签签名（用户手动取消后不再补打）。
+                  const known = React.useRef(null), autoTagged = React.useRef(new Map());
                   const rawSnapshot = typeof props.useSessions === 'function' ? props.useSessions(value => value) : null;
                   // 官方侧栏的置顶顺序读的是 workspaces 快照里的 pinnedSessionIds（前 → 后）。这里取原始快照，下面换成按规则排好的。
                   const rawWorkspaces = typeof props.useWorkspaces === 'function' ? props.useWorkspaces(value => value) : null;
@@ -1713,9 +1729,11 @@ window.__ModuleLoader__.load({
                     known.current = born.next;
                     // 这一轮新会话该带的标签：默认标签，加上当前停留的分组（筛选只有一个标签时）。
                     const wanted = autoTags(state.tags, f);
-                    // 判断"要不要补"看这些标签是不是已经都在身上（「一直跑」或当前分组已有一个就不重复补）。
-                    const hasDefault = id => wanted.length > 0 && wanted.every(tag => idsFor(state, id).includes(tag.id));
-                    const plan = autoTagPlan(born, { archived, autoTagged: autoTagged.current, hasDefault });
+                    const signature = wanted.map(tag => tag.id).join(',');
+                    // 判断"要不要补"看这些标签是不是已经都在身上、而且没有残留的旧分组（有旧分组就还得来一次，把旧分组撤掉）。
+                    const hasDefault = id => wanted.length > 0 && wanted.every(tag => idsFor(state, id).includes(tag.id))
+                      && staleAutoGroups(state.tags, idsFor(state, id), wanted).length === 0;
+                    const plan = autoTagPlan(born, { archived, autoTagged: autoTagged.current, hasDefault, signature });
                     if (!plan.length) return;
                     // mutate 同一时刻只跑一个（上一个没回来就直接放弃），所以这里排队 await，不并发。
                     void (async () => {
@@ -1727,10 +1745,16 @@ window.__ModuleLoader__.load({
                         let allDone = true;
                         for (const tag of wanted) {
                           if (idsFor(data.getSnapshot(), id).includes(tag.id)) continue;
-                          if (!(await assign(id, tag.id, true))) allDone = false;
+                          if (!(await assign(id, tag.id, true, true))) allDone = false;
+                        }
+                        // 跟随某个分组时，把会话身上别的分组撤掉：复用旧空白会话时别留在上一个分组里。
+                        if (allDone) {
+                          for (const old of staleAutoGroups(state.tags, idsFor(data.getSnapshot(), id), wanted)) {
+                            if (!(await assign(id, old, false, true))) allDone = false;
+                          }
                         }
                         // 全部打上才记成这个客户端打过的；中途失败的下一次还能补
-                        if (allDone) autoTagged.current.add(id);
+                        if (allDone) autoTagged.current.set(id, signature);
                       }
                     })();
                   }, [rawSnapshot, state.tags, state.assignments, catalog.ready, f.ids.join(','), f.untagged, f.nogroup, f.status]);
@@ -1745,8 +1769,11 @@ window.__ModuleLoader__.load({
                     let bound;
                     try { bound = viewHandle.create(); } catch { return; }
                     viewRef.current = bound;
-                    const off = bound.subscribe(() => bumpView());
-                    bumpView();
+                    // 每次视图存储变化（换分组方式 / 排序方式、拖拽改顺序…）都要重画：bumpView 必须给新值，
+                    // 原来传的是 undefined，只有第一次会重画，之后 curView 一直是旧的（切「单列表」后不补写 flat 顺序键）。
+                    const rerender = () => bumpView(value => value + 1);
+                    const off = bound.subscribe(rerender);
+                    rerender();
                     return () => { if (typeof off === 'function') off(); viewRef.current = null; };
                   }, [viewHandle]);
                   const view = viewRef.current;
@@ -1843,7 +1870,7 @@ window.__ModuleLoader__.load({
                     const same = cur.orderBy === TIDY_ORDER && keys.every(key => JSON.stringify(cur.sessionOrderByAccount[key] ?? []) === JSON.stringify(account[key]));
                     if (same) return;
                     view.store.set({ ...cur, orderBy: TIDY_ORDER, sessionOrderByAccount: account });
-                  }, [view, tidyOn, catalog.items, catalog.pinned, catalog.workspaceOf, state.tags, state.assignments, state.snoozes, state.folders, runningKey, rawSnapshot]);
+                  }, [view, tidyOn, catalog.items, catalog.pinned, catalog.workspaceOf, state.tags, state.assignments, state.snoozes, state.folders, runningKey, rawSnapshot, curView?.groupBy]);
                   // 适时演算：最近一个解锁时刻一到就立刻重拉快照重排，不等下一轮 5 秒轮询。
                   React.useEffect(() => {
                     const at = nextUnlock(withFolderSnoozes(state.snoozes, state.folders, workspaceOf));

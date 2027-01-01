@@ -5,6 +5,7 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync, watchFile, unwatchFile 
 import { openStore, invalid, isUserPrompt } from './lib/store.js';
 import { cachedCatalog } from './lib/sessions.js';
 import { folderHeldUntil, PROGRESS_SCOPES } from './lib/rank.js';
+import { createLog, describeCommand } from './lib/log.js';
 
 export const name = 'session-labels';
 export const ROUTE = '/youxia-session-labels/api';
@@ -133,12 +134,13 @@ export async function sessionOp(ctx, command, store) {
   return undefined;
 }
 const SESSION_OPS = new Set(['title', 'archive']);
-export function handler(ctx, store, hostAuthenticates = false) {
+export function handler(ctx, store, hostAuthenticates = false, log = null) {
   return async (req, res, peer) => {
     let status = 200, payload, extra;
+    let command;
     try {
       authorize(ctx, req, peer, hostAuthenticates);
-      const command = req.method === 'POST' ? await body(req) : undefined;
+      command = req.method === 'POST' ? await body(req) : undefined;
       if (req.method === 'GET') payload = store.sweep();
       else if (req.method === 'POST' && SESSION_OPS.has(command?.op)) extra = await sessionOp(ctx, command, store);
       else if (req.method === 'POST') payload = store.mutate(command);
@@ -149,11 +151,18 @@ export function handler(ctx, store, hostAuthenticates = false) {
         // 客户端靠「快照里有没有这个键」判断宿主半边是不是支持文件夹标签 / 雪藏 / 置顶的新版。
         if (!payload.folders || typeof payload.folders !== 'object') payload = { ...payload, folders: {} };
         payload.sessions = cachedCatalog(process.env.DSH_HOME || join(homedir(), '.dsh'));
+        if (log && req.method === 'POST' && command && typeof command === 'object') {
+          // 日志分两级：客户端自动打标在请求里带了 auto:true → auto；其余（界面点击、脚本）→ user。
+          log.write(command.auto === true ? 'auto' : 'user', (extra ? '会话操作：' : '') + describeCommand(command, payload));
+        }
       }
     } catch (error) {
       status = error.status ?? 500;
       payload = { error: status === 500 ? '操作失败，原数据未被覆盖。请检查磁盘与 Host 日志。' : error.message };
       if (status === 500) console.error('[dsh-session-labels]', error);
+      if (log && req.method === 'POST' && command && typeof command === 'object') {
+        log.write(command.auto === true ? 'auto' : 'user', '失败：' + describeCommand(command, undefined) + ' → ' + error.message);
+      }
     }
     res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
     res.end(JSON.stringify(payload));
@@ -344,6 +353,8 @@ export function apply(ctx) {
       const keep = dispose => { if (typeof dispose === 'function') disposers.push(dispose); return dispose; };
       const store = openStore(join(dir, 'labels.sqlite'));
       disposers.push(() => store.close());
+      // 滚动操作日志（labels.log，满了轮转成 .1/.2/.3）：分 user（用户操作）/ auto（自动操作）两级。
+      const log = createLog(join(dir, 'labels.log'));
       // 监听 labels.sqlite 文件变化，实现标签的热加载（不需要重启插件）
       const dbFile = join(dir, 'labels.sqlite');
       let lastMtime = 0;
@@ -361,25 +372,32 @@ export function apply(ctx) {
       // webServer.authPolicy 是 0.3.0 才有的：那之后请求由宿主先认证，handler 收 peer。
       const hostAuthenticates = typeof scoped.webServer.authPolicy === 'function';
       // 路由先登记：登记不上就没有后面的监听和订阅，也就没有别的东西要回滚（只有刚打开的库，关掉再抛）
-      try { keep(registerRoute(scoped.webServer, { kind: 'exact', path: ROUTE, auth: routeAuth, handler: handler(scoped, store, hostAuthenticates) })); }
+      try { keep(registerRoute(scoped.webServer, { kind: 'exact', path: ROUTE, auth: routeAuth, handler: handler(scoped, store, hostAuthenticates, log) })); }
       catch (error) { store.close(); throw error; }
       const profile = scoped.get?.('profileContext')?.name || process.env.DSH_PROFILE || 'default';
       keep(publishEndpoint(scoped.webServer, endpointPath(home, profile), profile));
       try { ensureLocalToken(localTokenPath(home)); }
       catch (error) { console.warn('[session-label-tabs] 本地令牌写入失败，脚本通道不可用：' + error.message); }
       if (!(() => { try { readFileSync(file, 'utf8'); return true; } catch { return false; } })()) seedConfig(store, file);
-      try { applyConfig(store, file); } catch (error) { console.warn('[session-label-tabs] 配置应用失败：' + error.message); }
+      try { if (applyConfig(store, file)) log.write('auto', '应用配置文件 labels.config.json'); } catch (error) { console.warn('[session-label-tabs] 配置应用失败：' + error.message); }
       watchFile(file, { interval: 1500 }, () => {
-        try { applyConfig(store, file); } catch (error) { console.warn('[session-label-tabs] 配置应用失败：' + error.message); }
+        try { if (applyConfig(store, file)) log.write('auto', '应用配置文件 labels.config.json（文件变化）'); } catch (error) { console.warn('[session-label-tabs] 配置应用失败：' + error.message); }
       });
       disposers.push(() => unwatchFile(file));
       // 一旦用户在被雪藏的会话里说话，就解除它的雪藏（所在文件夹的雪藏也一并解除）。
       keep(scoped.on('session/event', (session, event) => {
         const id = session?.id ?? session?.header?.id;
-        if (id && isUserPrompt(event)) releaseOnPrompt(store, id, cachedCatalog(home).workspaceOf);
+        if (id && isUserPrompt(event)) {
+          const before = store.snapshot();
+          releaseOnPrompt(store, id, cachedCatalog(home).workspaceOf);
+          const after = store.snapshot();
+          if (after.revision !== before.revision) log.write('auto', `用户发言，自动解除会话 ${String(id).slice(0, 16)} 的雪藏`);
+        }
       }, { global: true }));
       // 新会话自动打默认标签：挂在宿主事件上，不依赖浏览器开着或刷新过。
-      keep(scoped.on('session/created', session => { autoTagSession(store, session); }, { global: true }));
+      keep(scoped.on('session/created', session => {
+        if (autoTagSession(store, session)) log.write('auto', `新会话自动打上默认标签「${DEFAULT_TAG}」：${String(session?.id ?? session?.header?.id ?? '').slice(0, 16)}`);
+      }, { global: true }));
       // 雪藏状态与原因注入系统提示：AI 每步都读得到（用户 2026-12-10）。
       // systemPrompt 服务不存在时（纯 CLI 场景）自动跳过，标签本身不受影响。
       if (typeof scoped.inject === 'function') {

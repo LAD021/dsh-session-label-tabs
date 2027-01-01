@@ -168,6 +168,28 @@ test('autoTagPlan：给出的是完整的会话 id 字符串，去掉已归档 /
   const source = await readFile(join(root, 'client.js'), 'utf8');
   assert.match(source, /for \(const id of plan\)/);
   assert.doesNotMatch(source, /for \(const \[[^\]]*\] of plan/);
+  // autoTagged 为 Map（id → 上次的 wanted 签名）时：签名一样才跳过；换了分组（签名变了）要重新打。
+  const map = new Map([[id('used'), 'small'], [id('new'), 'other']]);
+  assert.deepEqual([...module.autoTagPlan({ fresh: [id('new')], firstUse: [id('used')] }, {
+    archived: new Set(), autoTagged: map, hasDefault: () => false, signature: 'small',
+  })], [id('new')], '签名不同的那个要重打；签名相同的跳过（用户可能手动取消过）');
+  assert.deepEqual([...module.autoTagPlan({ fresh: [], firstUse: [id('used')] }, {
+    archived: new Set(), autoTagged: new Map([[id('used'), 'old']]), hasDefault: () => false, signature: 'small',
+  })], [id('used')], '切换分组后签名变了 → 重新打');
+});
+
+test('staleAutoGroups：跟随分组自动打标时，把会话身上别的分组标签找出来（准备撤掉），颜色标签不动', async () => {
+  const module = await load();
+  const tags = [
+    { id: 'g1', name: '一线研究', showInSidebar: true },
+    { id: 'g2', name: '小事', showInSidebar: true },
+    { id: 'c1', name: '快速结束', showInSidebar: false, showColor: true },
+  ];
+  const wanted = [tags[1]];
+  // 会话身上同时有一线研究、小事、颜色标签 → 只把 一线研究 找出来
+  assert.deepEqual([...module.staleAutoGroups(tags, ['g1', 'g2', 'c1'], wanted)], ['g1']);
+  assert.deepEqual([...module.staleAutoGroups(tags, ['g2', 'c1'], wanted)], [], '没有别的分组就什么都不撤');
+  assert.deepEqual([...module.staleAutoGroups(tags, ['g1'], [])], [], '不在分组下（wanted 没分组）不撤任何分组');
 });
 
 test('客户端导出的排序模块能跑（内联自 lib/rank.js，行为测试在 rank.test.mjs）', async () => {

@@ -4,7 +4,7 @@ DSH 会话标签**页签**：左侧一列页签条 + 右键弹层，把会话按
 
 > Fork 自 [dsh-session-labels](https://github.com/fujingzhai/youxia-dsh-plugins/tree/main/dsh-session-labels)（MIT，作者 youxia）。
 
-> **当前版本 1.7.14**（2027-01-01）。单测 132/132。
+> **当前版本 1.7.15**（2027-01-01）。单测 138/138。
 
 ## 它给你什么
 
@@ -24,7 +24,7 @@ DSH 会话标签**页签**：左侧一列页签条 + 右键弹层，把会话按
 - 点分组 = 过滤**真实快照**（`filter = { ids, mode, untagged, nogroup }`），分页、搜索、排序都跟着走，不是「隐藏几行」。
 - 右键会话 / 文件夹 → 标签：弹层左栏是**分组**（含自动分组「无分组」），右栏是**标签**（颜色标签）；每行可 ✎ 改名 / × 删除；底部有「＋ 新建分组…」「＋ 新建标签…」。
 
-## 状态（1.7.14）
+## 状态（1.7.15）
 
 - [x] 左侧页签条：「全部」→「无分组」→ 标签库里的所有分组（顺序单一源头，可拖拽排序）
 - [x] 悬停「全部」的飞出层：等我 / 在跑 / 无任务 / 未打标 / 无分组 / 各分组（**飞出层**；1.7.6 起状态入口不再常驻左侧栏）
@@ -37,6 +37,7 @@ DSH 会话标签**页签**：左侧一列页签条 + 右键弹层，把会话按
 - [x] 本地脚本通道 + CLI + 随包技能（AI 会自己打标/雪藏/改名/归档）
 - [x] 文件夹优先：文件夹行状态用图标（会话数 / 等你 / 在跑 / 定时 / 目标 / 雪藏 / 置顶），颜色只留给标签
 - [x] 进度条统计范围三档可设：只统计置顶会话 / 只统计未雪藏会话（默认）/ 全部会话（含雪藏）
+- [x] 分级滚动操作日志：`[user]` 用户操作 / `[auto]` 自动操作，写到 `labels.log`（256 KB 轮转保留 3 份）
 - [ ] 侧边栏 fork（`packages/workspace`）：已能替换并跑通页签与排序，**未启用**，见该目录 README
 
 ## 文件夹优先（1.3.0）
@@ -240,8 +241,23 @@ CLI 怎么找到正在运行的 dsh：`--url` → 环境变量 `DSH_WEB_URL`（d
 | `folderSnooze` / `folderUnsnooze` | `{op:"folderSnooze", workspaceId, until, note?}` / `{op:"folderUnsnooze", workspaceId}` | 整个文件夹雪藏（里面的会话都算雪藏）/ 解除（AI 专用） |
 | `folderPin` | `{op:"folderPin", workspaceId, pinned:true\|false}` | 文件夹排到最前 |
 
-CLI：`node scripts/labels.mjs rename <id|this> 新标题`、`... archive <id>`、`... unarchive <id>`、`... snooze <id> +2h|17:00`、`... unsnooze <id>`、`... follow <id>`（改回跟随所在文件夹）。
+CLI：`node scripts/labels.mjs rename <id|this> 新标题`、`... archive <id>`、`... unarchive <id>`、`... snooze <id> +2h|17:00`、`... unsnooze <id>`、`... follow <id>`（改回跟随所在文件夹）、`... log [行数]`（看操作日志末尾）。
 文件夹：`... tag|untag --folder <文件夹> <标签名…>`、`... autotags <文件夹>`、`... snooze|unsnooze --folder <文件夹>`、`... pin|unpin --folder <文件夹>`、`... folders`（`<文件夹>` 可写工作区 id、名字或路径）。
+
+## 操作日志（1.7.15）
+
+每次改动都会写一行到 `%USERPROFILE%\.dsh\session-labels\labels.log`，滚动（单文件上限 256 KB，满后轮转成 `labels.log.1/.2/.3`，只留最近 3 份旧日志）。每行分**两级**：
+
+```
+2027-01-01 16:20:03 [user] 会话 session-40b176eb 加上「小事」
+2027-01-01 16:20:05 [auto] 新会话自动打上默认标签「一直跑」：session-00000000
+```
+
+- `[user]`：用户操作 —— 界面上的点击 / 右键弹层、CLI 脚本（`labels.mjs` 或其他本地脚本走同一条 API）。
+- `[auto]`：自动操作 —— 客户端自动打标（`assign` 带 `auto:true`）、宿主侧 `session/created` 默认标签、用户发言自动解除雪藏、`labels.config.json` 自动应用。
+- 失败的命令也记一行（`失败：… → 原因`），等级跟着来源走。
+
+看日志：`node scripts/labels.mjs log 50`，或直接打开文件。日志只存在本机，不上报。
 
 ## 技能：让 AI 助手会改标签、雪藏、改名、归档
 
@@ -274,6 +290,8 @@ npm run skill:install        # 默认装到 ~/.agents/skills/dsh-session-labels/
 判定读官方列表的 `blank` 和 `updatedAt`：空白、或更新时间在最近 10 分钟内，才算「新 / 刚被用到」，免得旧的会话记录姗姗来迟时被误判。官方的会话列表一开始是空的待加载态，插件等列表和标签都读回来才开始比对，不会把整张列表当成新会话。打默认标签不弹提示。
 
 > 注释：新会话打的分组会带上会话级覆盖（1.7.11），即使所在文件夹手动维护标签，也会按刚打的分组归位；想回到跟随文件夹用弹层底部「改回跟随文件夹」。
+
+> **换分组时旧分组会被撤掉（1.7.15）**：自动打标记住的是「上次自动打的是哪一组标签」（签名），不是「打过标了」。切到另一个分组页签后复用空白会话 / 首次使用时，会补上当前分组并把会话身上别的**分组**去掉（颜色标签不动）——不会再出现「在『小事』下新建、又归回上一个『一线研究』」。
 
 ### 无分组（自动分组）
 
